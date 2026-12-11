@@ -23,6 +23,9 @@ import { supabase } from '../lib/supabase';
 import { fetchAllRows } from '../lib/fetchAll';
 import { PhotoItem, uploadCompressedPhoto } from '../lib/imageUpload';
 import { getPendingQueue, loadReadCache, removePendingOp, saveReadCache, safeInsert } from '../lib/offlineQueue';
+import { pushTrashItem } from '../lib/trashStack';
+import { extractSummaryTag, getWorkTagStyle } from '../lib/workTagColors';
+import { extractImagesFromClipboardEvent, readImagesFromClipboard } from '../lib/clipboardImage';
 import { PhotoStrip } from './PhotoStrip';
 import { extractHaramMapUrl } from './MapRouteModal';
 import { EquipmentItem, fetchEquipmentsCached } from '../lib/equipmentMatch';
@@ -138,7 +141,9 @@ function inferTaskKind(workType?: string, note?: string): FieldTaskKind {
   if (/입고|출고/.test(s)) return '입고/출고';
   if (/시리얼/.test(s)) return '시리얼공유';
   if (/폐업|회수|철거/.test(s)) return '폐업회수';
-  if (/신규|설치|커넥트|토스/.test(s)) return '네이버/토스 설치';
+  if (/네이버|토스|커넥트|프론트/.test(s)) return '네이버/토스 설치';
+  if (/추가\s*설치/.test(s)) return '추가설치';
+  if (/신규\s*설치|신규/.test(s)) return '신규설치';
   return 'AS/교체';
 }
 
@@ -345,7 +350,10 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'companies' }, loadCompanies)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'equipments' }, loadEquipments)
       .subscribe();
+    const onRestored = () => loadMonth();
+    window.addEventListener('sidenote:restored', onRestored);
     return () => {
+      window.removeEventListener('sidenote:restored', onRestored);
       supabase.removeChannel(channel);
     };
   }, [year, month]);
@@ -501,6 +509,11 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
   };
 
   const removeEvent = async (id: string) => {
+    const target = allEvents.find((x) => x.id === id);
+    if (!confirm(`'${target?.title || '이 일정'}'을(를) 삭제할까요?\n(삭제 후 최근 5개까지 상단 [복구]에서 되돌릴 수 있습니다)`)) return;
+    if (target) {
+      pushTrashItem('calendar_events', target.event_kind === '기념일' ? '기념일' : '일정', `${target.event_date} · ${target.title}`, target as unknown as Record<string, unknown>);
+    }
     setAllEvents((prev) => prev.filter((x) => x.id !== id));
     if (id.startsWith('pending_')) {
       removePendingOp(id);
@@ -555,6 +568,29 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
     }
   };
 
+  const uploadWorkImageFiles = async (files: File[], isEdit: boolean) => {
+    if (files.length === 0) return;
+    if (isEdit) setUploadingEditPhoto(true);
+    else setUploadingPhoto(true);
+    try {
+      const uploaded: PhotoItem[] = [];
+      for (const f of files) uploaded.push(await uploadCompressedPhoto(f, 'work'));
+      if (isEdit) setEditRecPhotos((prev) => [...prev, ...uploaded]);
+      else setWorkPhotos((prev) => [...prev, ...uploaded]);
+    } catch {
+      alert('사진 업로드 실패. 네트워크를 확인해 주세요.');
+    } finally {
+      if (isEdit) setUploadingEditPhoto(false);
+      else setUploadingPhoto(false);
+    }
+  };
+
+  const handlePasteWorkPhoto = async (isEdit: boolean) => {
+    const res = await readImagesFromClipboard();
+    if (res.error) { alert(res.error); return; }
+    await uploadWorkImageFiles(res.files, isEdit);
+  };
+
   const addWorkRecord = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!workSummary.trim() && !companyId && workPhotos.length === 0) return;
@@ -601,6 +637,12 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
   };
 
   const removeWorkRecord = async (id: string) => {
+    const target = records.find((x) => x.id === id);
+    const label = target?.companies?.name ? `${target.companies.name} 업무기록` : (target?.summary?.split('\n')[0]?.slice(0, 28) || '이 업무기록');
+    if (!confirm(`'${label}'을(를) 삭제할까요?\n(삭제 후 최근 5개까지 상단 [복구]에서 되돌릴 수 있습니다)`)) return;
+    if (target) {
+      pushTrashItem('visit_logs', '업무기록', `${target.visit_date} · ${label}`, target as unknown as Record<string, unknown>);
+    }
     setRecords((prev) => prev.filter((x) => x.id !== id));
     if (id.startsWith('pending_')) {
       removePendingOp(id);
@@ -887,8 +929,9 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
             const isSel = ds === selected;
             const isToday = ds === today;
             const dayEvs = allEvents.filter((ev) => matchesDate(ev, ds));
-            const hasSpecial = dayEvs.some((ev) => ev.event_kind === '기념일' || ev.event_kind === '중요');
-            const hasEv = dayEvs.length > 0;
+            const hasAnniv = dayEvs.some((ev) => ev.event_kind === '기념일');
+            const hasImportant = dayEvs.some((ev) => ev.event_kind === '중요');
+            const hasNormalEv = dayEvs.some((ev) => ev.event_kind !== '기념일' && ev.event_kind !== '중요');
             const hasRec = recordDateSet.has(ds);
             return (
               <button
@@ -908,10 +951,11 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                 }}
               >
                 <span>{day}</span>
-                <span style={{ display: 'flex', gap: 2, height: 5 }}>
-                  {hasSpecial && <span style={{ width: 4, height: 4, borderRadius: '50%', background: isSel ? '#fbcfe8' : '#e11d48' }} />}
-                  {hasEv && !hasSpecial && <span style={{ width: 4, height: 4, borderRadius: '50%', background: isSel ? '#ffffff' : 'var(--accent)' }} />}
-                  {hasRec && <span style={{ width: 4, height: 4, borderRadius: '50%', background: isSel ? '#fde68a' : '#f59e0b' }} />}
+                <span style={{ display: 'flex', gap: 2, height: 6, alignItems: 'center' }}>
+                  {hasAnniv && <span title="기념일" style={{ width: 5, height: 5, borderRadius: '50%', background: isSel ? '#fbcfe8' : '#ec4899' }} />}
+                  {hasImportant && <span title="중요 일정" style={{ width: 5, height: 5, borderRadius: '50%', background: isSel ? '#ddd6fe' : '#8b5cf6' }} />}
+                  {hasNormalEv && <span title="일정" style={{ width: 5, height: 5, borderRadius: '50%', background: isSel ? '#ffffff' : '#2563eb' }} />}
+                  {hasRec && <span title="업무기록" style={{ width: 5, height: 5, borderRadius: '50%', background: isSel ? '#fde68a' : '#f59e0b' }} />}
                 </span>
               </button>
             );
@@ -922,10 +966,11 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
           <span style={{ fontWeight: 600, color: '#374151' }}>
             이번 달 기록 {records.length}건 (방문 {monthVisitCnt} · 전화 {monthCallCnt} · 원격 {monthRemoteCnt})
           </span>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <span style={{ color: '#e11d48' }}>● 기념/중요</span>
-            <span style={{ color: 'var(--accent)' }}>● 일정</span>
-            <span style={{ color: '#f59e0b' }}>● 업무기록</span>
+          <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>
+            <span style={{ color: '#ec4899', fontWeight: 700 }}>● 기념일</span>
+            <span style={{ color: '#8b5cf6', fontWeight: 700 }}>● 중요</span>
+            <span style={{ color: '#2563eb', fontWeight: 700 }}>● 일정</span>
+            <span style={{ color: '#f59e0b', fontWeight: 700 }}>● 업무기록</span>
           </div>
         </div>
       </div>
@@ -1084,16 +1129,25 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
               value={workSummary}
               onChange={(e) => setWorkSummary(e.target.value)}
               onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') addWorkRecord(e); }}
-              placeholder="작업내용 입력... (Ctrl+Enter 등록)"
+              onPaste={(e) => {
+                const imgs = extractImagesFromClipboardEvent(e);
+                if (imgs.length > 0) { e.preventDefault(); uploadWorkImageFiles(imgs, false); }
+              }}
+              placeholder="작업내용 입력... (Ctrl+Enter 등록 / 사진 Ctrl+V 붙여넣기)"
               style={{ fontSize: 12 }}
             />
 
             <PhotoStrip photos={workPhotos} onRemove={(idx) => setWorkPhotos((prev) => prev.filter((_, i) => i !== idx))} />
 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <button type="button" className="btn-ghost" onClick={() => workFileRef.current?.click()} disabled={uploadingPhoto} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid #d1d5db' }}>
-                <Camera size={13} /> {uploadingPhoto ? '압축중...' : '사진 첨부'}
-              </button>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <button type="button" className="btn-ghost" onClick={() => workFileRef.current?.click()} disabled={uploadingPhoto} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid #d1d5db' }}>
+                  <Camera size={13} /> {uploadingPhoto ? '압축중...' : '사진 첨부'}
+                </button>
+                <button type="button" className="btn-ghost" onClick={() => handlePasteWorkPhoto(false)} disabled={uploadingPhoto} style={{ display: 'inline-flex', alignItems: 'center', gap: 3, border: '1px solid #d1d5db', fontSize: 11 }} title="복사한 사진 붙여넣기 (Ctrl+V)">
+                  📋 붙여넣기
+                </button>
+              </div>
               <input ref={workFileRef} type="file" accept="image/*" multiple onChange={handleWorkPhotoPick} style={{ display: 'none' }} />
               <button className="btn-primary" type="submit">업무기록 저장</button>
             </div>
@@ -1286,7 +1340,7 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                                       <div style={{ minWidth: 0, flex: 1 }}>
                                         <span style={{ fontWeight: 800, color: isDone ? '#15803d' : 'var(--accent)', marginRight: 4 }}>{st.order}.</span>
-                                        {st.workType && <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 4px', borderRadius: 4, background: '#f3f4f6', color: '#374151', marginRight: 4 }}>{st.workType}</span>}
+                                        {st.workType && (() => { const ts = getWorkTagStyle(st.workType); return <span style={{ fontSize: 10, fontWeight: 800, padding: '1px 5px', borderRadius: 5, background: ts.bg, color: ts.color, border: `1px solid ${ts.border}`, marginRight: 4 }}>{st.workType}</span>; })()}
                                         <strong>{st.name}</strong>
                                         {isDone && (
                                           <span style={{ marginLeft: 5, fontSize: 10, fontWeight: 800, padding: '1px 6px', borderRadius: 999, background: '#16a34a', color: '#fff' }}>
@@ -1305,17 +1359,28 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                                     </div>
                                     {matchedRecs.length > 0 && (
                                       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 2, paddingTop: 4, borderTop: '1px dashed #bbf7d0' }}>
-                                        {matchedRecs.map((mr) => (
+                                        {matchedRecs.map((mr) => {
+                                          const parsedMr = extractSummaryTag(mr.summary);
+                                          const mrTagStyle = parsedMr.tag ? getWorkTagStyle(parsedMr.tag) : null;
+                                          return (
                                           <div key={mr.id} style={{ background: '#fff', border: '1px solid #dcfce7', borderRadius: 6, padding: '5px 7px', fontSize: 11 }}>
                                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 4 }}>
-                                              <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.4, color: '#1f2937', flex: 1 }}>{mr.summary}</div>
+                                              <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.4, color: '#1f2937', flex: 1 }}>
+                                                {parsedMr.tag && mrTagStyle && (
+                                                  <span style={{ display: 'inline-block', fontSize: 10, fontWeight: 800, padding: '1px 6px', borderRadius: 5, marginRight: 5, marginBottom: 2, background: mrTagStyle.bg, color: mrTagStyle.color, border: `1px solid ${mrTagStyle.border}` }}>
+                                                    {parsedMr.tag}
+                                                  </span>
+                                                )}
+                                                {parsedMr.rest || mr.summary}
+                                              </div>
                                               <button type="button" className="btn-ghost" title="이 보고 삭제" onClick={() => removeWorkRecord(mr.id)} style={{ padding: 2 }}>
                                                 <Trash2 size={11} />
                                               </button>
                                             </div>
                                             <PhotoStrip photos={mr.photos} />
                                           </div>
-                                        ))}
+                                          );
+                                        })}
                                       </div>
                                     )}
                                   </div>
@@ -1362,21 +1427,32 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                         <option value="">방문업체 없음 (일반 업무)</option>
                         {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                       </select>
-                      <textarea rows={3} value={editRecSummary} onChange={(e) => setEditRecSummary(e.target.value)} style={{ fontSize: 12 }} />
+                      <textarea rows={3} value={editRecSummary} onChange={(e) => setEditRecSummary(e.target.value)} onPaste={(e) => { const imgs = extractImagesFromClipboardEvent(e); if (imgs.length > 0) { e.preventDefault(); uploadWorkImageFiles(imgs, true); } }} style={{ fontSize: 12 }} />
                       <PhotoStrip
                         photos={editRecPhotos}
                         onRemove={(idx) => setEditRecPhotos((prev) => prev.filter((_, i) => i !== idx))}
                       />
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
-                        <button
-                          type="button"
-                          className="btn-ghost"
-                          onClick={() => editWorkFileRef.current?.click()}
-                          disabled={uploadingEditPhoto}
-                          style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid #d1d5db', fontSize: 11 }}
-                        >
-                          <Camera size={12} /> {uploadingEditPhoto ? '압축중...' : '사진 추가'}
-                        </button>
+                        <div style={{ display: 'flex', gap: 4 }}>
+                          <button
+                            type="button"
+                            className="btn-ghost"
+                            onClick={() => editWorkFileRef.current?.click()}
+                            disabled={uploadingEditPhoto}
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid #d1d5db', fontSize: 11 }}
+                          >
+                            <Camera size={12} /> {uploadingEditPhoto ? '압축중...' : '사진'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-ghost"
+                            onClick={() => handlePasteWorkPhoto(true)}
+                            disabled={uploadingEditPhoto}
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: 2, border: '1px solid #d1d5db', fontSize: 11 }}
+                          >
+                            📋 붙여넣기
+                          </button>
+                        </div>
                         <input ref={editWorkFileRef} type="file" accept="image/*" multiple onChange={handleEditWorkPhotoPick} style={{ display: 'none' }} />
                         <div style={{ display: 'flex', gap: 4 }}>
                           <button type="button" className="btn-ghost" onClick={() => setEditingRecId(null)}><X size={13} /></button>
@@ -1388,15 +1464,29 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                     <>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
                         <div style={{ fontSize: 12, lineHeight: 1.5, whiteSpace: 'pre-wrap' }}>
-                          <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 6, marginRight: 5, background: rec.work_type === '전화' ? '#ecfdf5' : rec.work_type === '원격' ? '#f5f3ff' : '#fef3c7', color: rec.work_type === '전화' ? '#047857' : rec.work_type === '원격' ? '#6d28d9' : '#b45309' }}>
-                            {rec.work_type || '방문'}
-                          </span>
-                          {rec.companies?.name && (
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 700, color: 'var(--accent)', background: 'var(--accent-soft)', padding: '1px 6px', borderRadius: 6, marginRight: 6, fontSize: 11 }}>
-                              <Building2 size={11} /> {rec.companies.name}
-                            </span>
-                          )}
-                          <span>{rec.summary || '(기록)'}</span>
+                          {(() => {
+                            const wtStyle = getWorkTagStyle(rec.work_type || '방문');
+                            const parsedRec = extractSummaryTag(rec.summary);
+                            const tagStyle = parsedRec.tag ? getWorkTagStyle(parsedRec.tag) : null;
+                            return (
+                              <>
+                                <span style={{ fontSize: 10, fontWeight: 800, padding: '1px 6px', borderRadius: 6, marginRight: 4, background: wtStyle.bg, color: wtStyle.color, border: `1px solid ${wtStyle.border}` }}>
+                                  {rec.work_type || '방문'}
+                                </span>
+                                {parsedRec.tag && tagStyle && (
+                                  <span style={{ fontSize: 10, fontWeight: 800, padding: '1px 6px', borderRadius: 6, marginRight: 5, background: tagStyle.bg, color: tagStyle.color, border: `1px solid ${tagStyle.border}` }}>
+                                    {parsedRec.tag}
+                                  </span>
+                                )}
+                                {rec.companies?.name && (
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 700, color: 'var(--accent)', background: 'var(--accent-soft)', padding: '1px 6px', borderRadius: 6, marginRight: 6, fontSize: 11 }}>
+                                    <Building2 size={11} /> {rec.companies.name}
+                                  </span>
+                                )}
+                                <span>{parsedRec.tag ? parsedRec.rest : (rec.summary || '(기록)')}</span>
+                              </>
+                            );
+                          })()}
                         </div>
                         <div style={{ display: 'flex', gap: 2, flexShrink: 0, alignItems: 'center' }}>
                           {rec.companies?.name && (

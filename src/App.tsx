@@ -13,13 +13,17 @@ import {
   Search,
   Settings,
   StickyNote,
-  WifiOff
+  RotateCcw,
+  Trash2,
+  WifiOff,
+  X
 } from 'lucide-react';
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from './lib/supabase';
 import { fetchAllRows } from './lib/fetchAll';
 import { APP_VERSION, applyThemePrefs, loadPrefs, savePrefs, TAB_META, TabId, UserPrefs } from './lib/theme';
 import { flushPendingQueue, getPendingQueue, initOfflineQueue, onQueueChange, PendingOp } from './lib/offlineQueue';
+import { clearTrashStack, getTrashStack, onTrashChange, removeTrashItem, restoreTrashItem, TrashItem } from './lib/trashStack';
 import { AuthGate } from './components/AuthGate';
 import { useWeatherData, WeatherRailBadge, WeatherTab } from './components/WeatherWidget';
 import { MemoTab } from './components/MemoTab';
@@ -75,6 +79,10 @@ export default function App() {
   const [autoStart, setAutoStartState] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
+  const [trashItems, setTrashItems] = useState<TrashItem[]>(() => getTrashStack());
+  const [showTrash, setShowTrash] = useState(false);
+  const [undoToast, setUndoToast] = useState<TrashItem | null>(null);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
   const [copiedMapUrl, setCopiedMapUrl] = useState<string | null>(null);
   const [showMapModal, setShowMapModal] = useState(false);
   const [dismissedUrl, setDismissedUrl] = useState<string>('');
@@ -101,6 +109,17 @@ export default function App() {
     initOfflineQueue().then(setPendingOps);
     window.electronAPI?.getHadLogin?.().then((v) => { if (v) setHadLogin(true); });
     const unsubQueue = onQueueChange(setPendingOps);
+    const unsubTrash = onTrashChange(setTrashItems);
+    let toastTimer: number | undefined;
+    const onTrashed = (ev: Event) => {
+      const detail = (ev as CustomEvent<TrashItem>).detail;
+      if (detail) {
+        setUndoToast(detail);
+        if (toastTimer) window.clearTimeout(toastTimer);
+        toastTimer = window.setTimeout(() => setUndoToast(null), 6500);
+      }
+    };
+    window.addEventListener('sidenote:trashed', onTrashed);
     const handleOnline = async () => {
       setIsOnline(true);
       if (window.location.protocol === 'file:' && window.electronAPI?.reloadApp) {
@@ -114,6 +133,9 @@ export default function App() {
     window.addEventListener('offline', handleOffline);
     return () => {
       unsubQueue();
+      unsubTrash();
+      window.removeEventListener('sidenote:trashed', onTrashed);
+      if (toastTimer) window.clearTimeout(toastTimer);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
@@ -378,6 +400,105 @@ export default function App() {
     </div>
   );
 
+  const handleRestoreTrash = async (trashId: string) => {
+    setRestoringId(trashId);
+    const res = await restoreTrashItem(trashId);
+    setRestoringId(null);
+    if (!res.ok) {
+      alert(`복구 실패: ${res.errorMsg || '오류'}`);
+      return;
+    }
+    if (undoToast?.trashId === trashId) setUndoToast(null);
+  };
+
+  const undoToastBanner = undoToast && (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '7px 12px', background: '#111827', color: '#f9fafb', fontSize: 12 }}>
+      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        🗑️ <strong>[{undoToast.kindLabel}]</strong> {undoToast.title} 삭제됨
+      </span>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+        <button
+          type="button"
+          onClick={() => handleRestoreTrash(undoToast.trashId)}
+          disabled={restoringId === undoToast.trashId}
+          style={{ padding: '3px 9px', borderRadius: 999, background: '#10b981', color: '#fff', fontSize: 11, fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 3 }}
+        >
+          <RotateCcw size={11} /> 되돌리기
+        </button>
+        <button type="button" onClick={() => setUndoToast(null)} style={{ color: '#9ca3af', padding: 2 }}>
+          <X size={13} />
+        </button>
+      </div>
+    </div>
+  );
+
+  const trashModal = showTrash && (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(17,24,39,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 14, zIndex: 9998 }} onClick={() => setShowTrash(false)}>
+      <div className="card" style={{ width: '100%', maxWidth: 400, maxHeight: '78vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }} onClick={(e) => e.stopPropagation()}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <strong style={{ fontSize: 14, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <RotateCcw size={15} color="var(--accent)" /> 최근 삭제 복구 ({trashItems.length}/5)
+          </strong>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {trashItems.length > 0 && (
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => { if (confirm('최근 삭제 목록을 모두 비울까요?')) clearTrashStack(); }}
+                style={{ fontSize: 11, color: '#dc2626' }}
+              >
+                비우기
+              </button>
+            )}
+            <button type="button" className="btn-ghost" onClick={() => setShowTrash(false)}><X size={16} /></button>
+          </div>
+        </div>
+        <div style={{ fontSize: 11, color: '#6b7280' }}>
+          최근 삭제한 최대 5개 항목이 자동 보관됩니다. 언제든 [복구]를 누르면 원래 탭으로 되돌아갑니다.
+        </div>
+        {trashItems.length === 0 ? (
+          <div style={{ padding: '18px 0', textAlign: 'center', fontSize: 12, color: '#9ca3af' }}>보관된 삭제 항목이 없습니다.</div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {trashItems.map((it) => (
+              <div key={it.trashId} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '8px 10px', borderRadius: 9, background: '#f9fafb', border: '1px solid #e5e7eb' }}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginBottom: 2 }}>
+                    <span style={{ fontSize: 10, fontWeight: 800, padding: '1px 6px', borderRadius: 999, background: 'var(--accent-soft)', color: 'var(--accent)' }}>{it.kindLabel}</span>
+                    <span style={{ fontSize: 10, color: '#9ca3af' }}>
+                      {new Date(it.deletedAt).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: '#111827', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{it.title}</div>
+                </div>
+                <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={restoringId === it.trashId}
+                    onClick={() => handleRestoreTrash(it.trashId)}
+                    style={{ fontSize: 11, padding: '4px 9px', display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                  >
+                    <RotateCcw size={11} /> {restoringId === it.trashId ? '복구중...' : '복구'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    title="목록에서 제거"
+                    onClick={() => removeTrashItem(it.trashId)}
+                    style={{ padding: 4 }}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
   const content =
     tab === 'weather' ? (
       <WeatherTab loc={loc} current={current} daily={daily} hourly={hourly} onChangeLoc={updateLoc} />
@@ -401,6 +522,11 @@ export default function App() {
         <header className="mobile-header">
           <span>SideNote <small style={{ fontSize: 11, fontWeight: 500, opacity: 0.7 }}>{APP_VERSION}</small></span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            {session && (
+              <button onClick={() => setShowTrash(true)} style={{ color: trashItems.length > 0 ? '#fde047' : '#9ca3af', display: 'inline-flex', alignItems: 'center', gap: 2, fontSize: 11, fontWeight: 700 }} title="최근 삭제 복구 (최대 5개)">
+                <RotateCcw size={15} />{trashItems.length > 0 ? trashItems.length : ''}
+              </button>
+            )}
             <button onClick={handleReload} style={{ color: '#e5e7eb' }} title="새로고침">
               <RefreshCw size={16} />
             </button>
@@ -414,6 +540,7 @@ export default function App() {
             </button>
           </div>
         </header>
+        {undoToastBanner}
         {pendingBanner}
         {mapClipBanner}
         {content}
@@ -431,6 +558,7 @@ export default function App() {
             </button>
           </nav>
         )}
+        {trashModal}
         {showSearch && <SearchModal onOpenDate={openDateInCalendar} onClose={() => setShowSearch(false)} />}
         {showMapModal && (
           <MapRouteModal
@@ -503,6 +631,14 @@ export default function App() {
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '9px 14px', background: '#ffffff', borderBottom: '1px solid #e5e7eb' }}>
               <strong style={{ fontSize: 13 }}>SideNote <small style={{ fontSize: 11, fontWeight: 500, color: '#9ca3af' }}>{APP_VERSION}</small> · {TAB_META[tab].label}</strong>
               <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <button
+                  className="btn-ghost"
+                  onClick={() => setShowTrash(true)}
+                  title="최근 삭제 복구 (최대 5개)"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, fontWeight: 700, color: trashItems.length > 0 ? '#b45309' : '#6b7280', background: trashItems.length > 0 ? '#fef3c7' : undefined }}
+                >
+                  <RotateCcw size={12} /> 복구{trashItems.length > 0 ? `(${trashItems.length})` : ''}
+                </button>
                 <button className="btn-ghost" onClick={handleReload} title="최신 버전 새로고침">
                   <RefreshCw size={13} />
                 </button>
@@ -512,12 +648,14 @@ export default function App() {
               </div>
             </div>
           )}
+          {undoToastBanner}
           {pendingBanner}
           {mapClipBanner}
           {content}
         </main>
       )}
 
+      {expanded && trashModal}
       {expanded && showSearch && <SearchModal onOpenDate={openDateInCalendar} onClose={() => setShowSearch(false)} />}
       {showMapModal && (
           <MapRouteModal

@@ -306,9 +306,12 @@
     }
     .work-type-select { flex: 1; min-width: 82px; font-weight: 600; }
     .work-type-select.wt-AS { border-color: #f97316; color: #fb923c; }
+    .work-type-select.wt-네이버토스 { border-color: #2563eb; color: #60a5fa; }
     .work-type-select.wt-신규설치 { border-color: #3b82f6; color: #60a5fa; }
     .work-type-select.wt-추가설치 { border-color: #10b981; color: #34d399; }
     .work-type-select.wt-폐업회수 { border-color: #a855f7; color: #c084fc; }
+    .work-type-select.wt-입출고 { border-color: #06b6d4; color: #22d3ee; }
+    .work-type-select.wt-시리얼 { border-color: #6366f1; color: #818cf8; }
     .work-type-select.wt-기타 { border-color: #94a3b8; color: #cbd5e1; }
 
     .work-badge {
@@ -322,9 +325,12 @@
       letter-spacing: -0.2px;
     }
     .wb-AS { background: #ea580c; color: #ffffff; }
+    .wb-네이버토스 { background: #1d4ed8; color: #ffffff; }
     .wb-신규설치 { background: #2563eb; color: #ffffff; }
     .wb-추가설치 { background: #059669; color: #ffffff; }
     .wb-폐업회수 { background: #7c3aed; color: #ffffff; }
+    .wb-입출고 { background: #0891b2; color: #ffffff; }
+    .wb-시리얼 { background: #4f46e5; color: #ffffff; }
     .wb-기타 { background: #475569; color: #f8fafc; }
 
     .time-note-input {
@@ -2248,22 +2254,37 @@
       localStorage.setItem(STORAGE_CONSTRAINTS_KEY, JSON.stringify(visitConstraints));
     }
 
-    const WORK_TYPES = ['AS', '신규설치', '추가설치', '폐업회수', '기타'];
+    const WORK_TYPES = ['AS/교체', '네이버/토스 설치', '신규설치', '추가설치', '폐업회수', '입고/출고', '시리얼공유', '기타'];
+
+    function workTypeCssKey(wt) {
+      const s = String(wt || '').trim();
+      if (/AS|A\/S|교체|점검/i.test(s)) return 'AS';
+      if (/네이버|토스|커넥트|프론트/.test(s)) return '네이버토스';
+      if (/신규/.test(s)) return '신규설치';
+      if (/추가/.test(s)) return '추가설치';
+      if (/폐업|회수|철거/.test(s)) return '폐업회수';
+      if (/입고|출고|입출고/.test(s)) return '입출고';
+      if (/시리얼|S\/N/i.test(s)) return '시리얼';
+      return '기타';
+    }
 
     function normalizeWorkType(rawWt) {
       const s = String(rawWt || '').trim();
       if (!s) return '';
-      if (/AS|A\/S|점검|교체/i.test(s)) return 'AS';
+      if (/폐업|회수|철거/.test(s)) return '폐업회수';
+      if (/네이버|토스|커넥트|프론트/.test(s)) return '네이버/토스 설치';
+      if (/입고|출고|입출고/.test(s)) return '입고/출고';
+      if (/시리얼|S\/N/i.test(s)) return '시리얼공유';
+      if (/AS|A\/S|점검|교체/i.test(s)) return 'AS/교체';
       if (/신규/.test(s)) return '신규설치';
       if (/추가/.test(s)) return '추가설치';
-      if (/폐업|회수|철거/.test(s)) return '폐업회수';
       if (WORK_TYPES.includes(s)) return s;
       return '기타';
     }
 
     function buildWorkBadgeHtml(wt) {
       if (!wt) return '';
-      const cls = WORK_TYPES.includes(wt) ? `wb-${wt}` : 'wb-기타';
+      const cls = `wb-${workTypeCssKey(wt)}`;
       return `<span class="work-badge ${cls}">${escapeHtml(wt)}</span>`;
     }
 
@@ -2388,7 +2409,7 @@
         const c = getConstraint(m.id);
         const encId = encodeURIComponent(m.id);
         const isFixed = c.fixedOrder != null;
-        const wtClass = c.workType ? `wt-${c.workType}` : '';
+        const wtClass = c.workType ? `wt-${workTypeCssKey(c.workType)}` : '';
         return `
           <div class="selected-chip ${isFixed ? 'is-fixed' : ''}">
             <div class="chip-top">

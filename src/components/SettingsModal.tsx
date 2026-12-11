@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Bell, FileJson, FolderOpen, HardDrive, LogOut, Monitor, RefreshCw, X } from 'lucide-react';
 import { APP_VERSION, FontOption, TAB_META, THEME_PRESETS, TabId, UserPrefs } from '../lib/theme';
+import { getSavedGeminiKey, saveGeminiKey } from '../lib/serialOcr';
 import { disableWebPush, enableWebPush, getCurrentPushSubscription, isPushSupported, sendTestWebPush } from '../lib/pushClient';
 
 type DisplayInfo = { id: number; label: string };
@@ -35,6 +36,8 @@ export function SettingsModal({
   const [backupMsg, setBackupMsg] = useState('');
   const [pushOn, setPushOn] = useState(false);
   const [pushMsg, setPushMsg] = useState('');
+  const [geminiKey, setGeminiKey] = useState(() => getSavedGeminiKey());
+  const [geminiSaved, setGeminiSaved] = useState(false);
   const [backupView, setBackupView] = useState<BackupPreview | null>(null);
   const [backupQuery, setBackupQuery] = useState('');
   const backupFileRef = useRef<HTMLInputElement | null>(null);
@@ -258,6 +261,30 @@ export function SettingsModal({
               </div>
             </div>
           ))}
+        </div>
+
+        <div style={{ padding: 10, borderRadius: 10, background: '#eef2ff', border: '1px solid #c7d2fe', display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <strong style={{ fontSize: 12, color: '#3730a3' }}>🔍 AI 정밀 라벨 OCR (선택 · 무료 Gemini 키)</strong>
+          <div style={{ fontSize: 11, color: '#4338ca', lineHeight: 1.45 }}>
+            기본 로컬 OCR(바코드+영문/한글 멀티패스) 외에, 무료 Gemini API 키를 넣어두면 흐리거나 기울어진 스티커의 제품명·제품번호·시리얼을 AI가 정밀 인식합니다.
+          </div>
+          <div style={{ display: 'flex', gap: 5 }}>
+            <input
+              type="password"
+              value={geminiKey}
+              onChange={(e) => { setGeminiKey(e.target.value); setGeminiSaved(false); }}
+              placeholder="AIza... (비워두면 로컬 OCR 사용)"
+              style={{ flex: 1, fontSize: 11, padding: '5px 8px', background: '#fff' }}
+            />
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => { saveGeminiKey(geminiKey); setGeminiSaved(true); }}
+              style={{ fontSize: 11, padding: '5px 10px' }}
+            >
+              {geminiSaved ? '저장됨 ✓' : '저장'}
+            </button>
+          </div>
         </div>
 
         <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>

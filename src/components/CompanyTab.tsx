@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Building2, Camera, ClipboardList, Download, MapPin, MessageSquare, Navigation, Pencil, Phone, Trash2, Upload } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { fetchAllRows } from '../lib/fetchAll';
+import { pushTrashItem } from '../lib/trashStack';
 import { PhotoItem, uploadCompressedPhoto } from '../lib/imageUpload';
 import { loadReadCache, saveReadCache, safeInsert } from '../lib/offlineQueue';
 import { PhotoStrip } from './PhotoStrip';
@@ -183,7 +184,10 @@ export function CompanyTab(_props: { onOpenDay?: (date: string) => void; staleDa
       .on('postgres_changes', { event: '*', schema: 'public', table: 'companies' }, loadAll)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'equipments' }, loadEquipments)
       .subscribe();
+    const onRestored = () => loadAll();
+    window.addEventListener('sidenote:restored', onRestored);
     return () => {
+      window.removeEventListener('sidenote:restored', onRestored);
       supabase.removeChannel(ch);
     };
   }, []);
@@ -535,7 +539,11 @@ export function CompanyTab(_props: { onOpenDay?: (date: string) => void; staleDa
   };
 
   const removeCompany = async (id: string) => {
-    if (!confirm('이 가맹점을 삭제할까요?')) return;
+    const target = companies.find((c) => c.id === id);
+    if (!confirm(`'${target?.name || '이 가맹점'}'을(를) 삭제할까요?\n(삭제 후 최근 5개까지 상단 [복구]에서 되돌릴 수 있습니다)`)) return;
+    if (target) {
+      pushTrashItem('companies', '가맹점', target.name || '가맹점', target as unknown as Record<string, unknown>);
+    }
     setCompanies((prev) => prev.filter((c) => c.id !== id));
     if (selectedId === id) setSelectedId(null);
     const { error } = await supabase.from('companies').delete().eq('id', id);

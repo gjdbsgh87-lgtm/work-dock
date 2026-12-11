@@ -4,6 +4,8 @@ import { fetchAllRows } from '../lib/fetchAll';
 import { createWatermarkedFile, PhotoItem, uploadCompressedPhoto, WatermarkCorner } from '../lib/imageUpload';
 import { loadReadCache, safeInsert, saveReadCache } from '../lib/offlineQueue';
 import { analyzeSerialPhoto, OcrCandidate } from '../lib/serialOcr';
+import { extractImagesFromClipboardEvent, readImagesFromClipboard } from '../lib/clipboardImage';
+import { getWorkTagStyle } from '../lib/workTagColors';
 import { PhotoStrip } from './PhotoStrip';
 
 type LiteCompany = { id: string; name: string; biz_no?: string };
@@ -11,6 +13,8 @@ type LiteCompany = { id: string; name: string; biz_no?: string };
 export type FieldTaskKind =
   | 'AS/교체'
   | '네이버/토스 설치'
+  | '신규설치'
+  | '추가설치'
   | '폐업회수'
   | '입고/출고'
   | '시리얼공유';
@@ -18,6 +22,8 @@ export type FieldTaskKind =
 const TASK_KINDS: FieldTaskKind[] = [
   'AS/교체',
   '네이버/토스 설치',
+  '신규설치',
+  '추가설치',
   '폐업회수',
   '입고/출고',
   '시리얼공유'
@@ -26,6 +32,8 @@ const TASK_KINDS: FieldTaskKind[] = [
 const PHOTO_SLOTS: Record<FieldTaskKind, string[]> = {
   'AS/교체': ['기존/AS장비', '교체/조치후', '테스트완료', '시리얼(S/N)'],
   '네이버/토스 설치': ['신분증', '매장외부', '매장내부', '설치/테스트', '시리얼(S/N)'],
+  '신규설치': ['신분증', '매장외부', '매장내부', '설치/테스트', '시리얼(S/N)'],
+  '추가설치': ['설치장비', '설치/테스트', '시리얼(S/N)'],
   '폐업회수': ['회수장비', '매장/현장', '시리얼(S/N)'],
   '입고/출고': ['시리얼(S/N)'],
   '시리얼공유': ['시리얼(S/N)']
@@ -128,6 +136,7 @@ export function FieldReportModal({
   const [ocrCandidates, setOcrCandidates] = useState<OcrCandidate[]>([]);
   const [ocrRawText, setOcrRawText] = useState('');
   const [showOcrRaw, setShowOcrRaw] = useState(false);
+  const [ocrEngine, setOcrEngine] = useState<'ai' | 'local' | null>(null);
 
   // 방문 보고 양식
   const [metPerson, setMetPerson] = useState<string>('사장님');
@@ -249,6 +258,12 @@ export function FieldReportModal({
     if (taskKind === '네이버/토스 설치') {
       return `${storeName} ${installLabel} 설치 완료`;
     }
+    if (taskKind === '신규설치') {
+      return `${storeName} 신규설치 완료`;
+    }
+    if (taskKind === '추가설치') {
+      return `${storeName} 추가설치 완료`;
+    }
     if (taskKind === '폐업회수') {
       return `${storeName} 폐업회수 완료`;
     }
@@ -264,6 +279,10 @@ export function FieldReportModal({
     const defaultAction =
       taskKind === '네이버/토스 설치'
         ? actionTaken.trim() || `${installLabel} 설치 완료`
+        : taskKind === '신규설치'
+        ? actionTaken.trim() || '신규 장비 설치 및 테스트 완료'
+        : taskKind === '추가설치'
+        ? actionTaken.trim() || '추가 장비 설치 및 테스트 완료'
         : taskKind === '폐업회수'
         ? actionTaken.trim() || '폐업 장비 회수 완료'
         : actionTaken.trim();
@@ -298,7 +317,8 @@ export function FieldReportModal({
   const runOcrOnFiles = async (files: File[]) => {
     for (let i = 0; i < files.length; i++) {
       setOcrStatus(files.length > 1 ? `사진 ${i + 1}/${files.length} OCR 분석 중...` : '사진 OCR 분석 중...');
-      const { candidates, rawText } = await analyzeSerialPhoto(files[i], (st) => setOcrStatus(st));
+      const { candidates, rawText, engine } = await analyzeSerialPhoto(files[i], (st) => setOcrStatus(st));
+      setOcrEngine(engine);
       if (rawText) {
         setOcrRawText((prev) => (prev ? `${prev}\n---\n${rawText}` : rawText));
       }
@@ -321,7 +341,7 @@ export function FieldReportModal({
   };
 
   const handleOcrChipClick = (c: OcrCandidate) => {
-    if (c.kind === '모델명') {
+    if (c.kind === '모델명' || c.kind === '제품명') {
       setModelName((prev) => (prev === c.value ? '' : c.value));
       return;
     }
@@ -335,11 +355,8 @@ export function FieldReportModal({
     setSerialNo(next.join(', '));
   };
 
-  const handleFilesPicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const picked = Array.from(e.target.files || []);
-    e.target.value = '';
+  const processIncomingFiles = async (picked: File[]) => {
     if (picked.length === 0) return;
-
     const shouldOcr = isInOutOrSerial || activeSlot.includes('시리얼');
     setUploading(true);
     try {
@@ -370,6 +387,36 @@ export function FieldReportModal({
       setUploading(false);
     }
   };
+
+  const handleFilesPicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = Array.from(e.target.files || []);
+    e.target.value = '';
+    await processIncomingFiles(picked);
+  };
+
+  const handlePastePhotoButton = async () => {
+    const res = await readImagesFromClipboard();
+    if (res.error) {
+      flashToast(res.error);
+      return;
+    }
+    await processIncomingFiles(res.files);
+    flashToast(`클립보드 사진 ${res.files.length}장 추가됨 (${activeSlot})`);
+  };
+
+  const processFilesRef = useRef(processIncomingFiles);
+  processFilesRef.current = processIncomingFiles;
+  useEffect(() => {
+    const onWinPaste = (ev: ClipboardEvent) => {
+      const imgs = extractImagesFromClipboardEvent(ev);
+      if (imgs.length > 0) {
+        ev.preventDefault();
+        processFilesRef.current(imgs);
+      }
+    };
+    window.addEventListener('paste', onWinPaste);
+    return () => window.removeEventListener('paste', onWinPaste);
+  }, []);
 
   const copyText = async (text: string, label: string) => {
     await copyToClipboardSafe(text);
@@ -463,25 +510,30 @@ export function FieldReportModal({
           <button type="button" className="btn-ghost" onClick={onClose}><X size={16} /></button>
         </div>
 
-        {/* 1. 업무 유형 (폐업회수 포함 5종) */}
+        {/* 1. 업무 유형 (지도·달력·현장보고 통일 7종) */}
         <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-          {TASK_KINDS.map((k) => (
-            <button
-              key={k}
-              type="button"
-              onClick={() => handleKindChange(k)}
-              style={{
-                fontSize: 11,
-                padding: '5px 9px',
-                borderRadius: 999,
-                fontWeight: 700,
-                background: taskKind === k ? 'var(--accent)' : '#f3f4f6',
-                color: taskKind === k ? '#fff' : '#374151'
-              }}
-            >
-              {k}
-            </button>
-          ))}
+          {TASK_KINDS.map((k) => {
+            const st = getWorkTagStyle(k);
+            const active = taskKind === k;
+            return (
+              <button
+                key={k}
+                type="button"
+                onClick={() => handleKindChange(k)}
+                style={{
+                  fontSize: 11,
+                  padding: '5px 9px',
+                  borderRadius: 999,
+                  fontWeight: 700,
+                  background: active ? st.color : st.bg,
+                  color: active ? '#fff' : st.color,
+                  border: `1px solid ${active ? st.color : st.border}`
+                }}
+              >
+                {k}
+              </button>
+            );
+          })}
         </div>
 
         {/* 네이버/토스 설치 하위 선택 */}
@@ -760,7 +812,7 @@ export function FieldReportModal({
           <div style={{ padding: 8, borderRadius: 9, background: '#eff6ff', border: '1px solid #bfdbfe', display: 'flex', flexDirection: 'column', gap: 5 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
               <span style={{ fontSize: 11, fontWeight: 700, color: '#1d4ed8', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <ScanText size={13} /> {ocrStatus || `OCR 추출 (${ocrCandidates.length}개) — 클릭해서 선택`}
+                <ScanText size={13} /> {ocrStatus || `${ocrEngine === 'ai' ? 'AI 정밀 OCR' : '로컬 OCR'} (${ocrCandidates.length}개) — 클릭 선택`}
               </span>
               <div style={{ display: 'flex', gap: 4 }}>
                 {ocrRawText && (
@@ -776,9 +828,9 @@ export function FieldReportModal({
             {ocrCandidates.length > 0 && (
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
                 {ocrCandidates.map((c, idx) => {
-                  const selected = c.kind === '모델명' ? modelName === c.value : serialNo.includes(c.value);
+                  const isModel = c.kind === '모델명' || c.kind === '제품명';
+                  const selected = isModel ? modelName === c.value : serialNo.includes(c.value);
                   const isProd = c.kind === '제품번호';
-                  const isModel = c.kind === '모델명';
                   return (
                     <button
                       key={`${c.kind}-${c.value}-${idx}`}
@@ -865,6 +917,19 @@ export function FieldReportModal({
                 </button>
               );
             })}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 10, color: '#4b5563' }}>
+              💡 사진 복사 후 <strong>Ctrl+V</strong> 또는 붙여넣기 버튼으로 [{activeSlot}] 슬롯에 바로 등록
+            </span>
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={handlePastePhotoButton}
+              style={{ fontSize: 10.5, padding: '3px 8px', borderRadius: 7, background: '#fff', color: 'var(--accent)', border: '1px solid var(--accent-border)', fontWeight: 700 }}
+            >
+              📋 사진 붙여넣기
+            </button>
           </div>
           <input ref={fileInputRef} type="file" accept="image/*" multiple onChange={handleFilesPicked} style={{ display: 'none' }} />
 

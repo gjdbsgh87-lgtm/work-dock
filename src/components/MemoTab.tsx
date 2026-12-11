@@ -3,6 +3,8 @@ import { Camera, Check, Copy, Pencil, Pin, Trash2, X } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { PhotoItem, uploadCompressedPhoto } from '../lib/imageUpload';
 import { loadReadCache, removePendingOp, safeInsert, saveReadCache } from '../lib/offlineQueue';
+import { pushTrashItem } from '../lib/trashStack';
+import { extractImagesFromClipboardEvent, readImagesFromClipboard } from '../lib/clipboardImage';
 import { EquipmentItem, fetchEquipmentsCached } from '../lib/equipmentMatch';
 import { EquipmentPreviewBar } from './EquipmentPreviewBar';
 import { PhotoStrip } from './PhotoStrip';
@@ -64,7 +66,10 @@ export function MemoTab() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'memos' }, loadMemos)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'equipments' }, loadEquipments)
       .subscribe();
+    const onRestored = () => loadMemos();
+    window.addEventListener('sidenote:restored', onRestored);
     return () => {
+      window.removeEventListener('sidenote:restored', onRestored);
       supabase.removeChannel(channel);
     };
   }, []);
@@ -136,7 +141,33 @@ export function MemoTab() {
     await loadMemos();
   };
 
+  const uploadMemoFiles = async (files: File[], isEdit: boolean) => {
+    if (files.length === 0) return;
+    setUploading(true);
+    try {
+      const uploaded: PhotoItem[] = [];
+      for (const f of files) uploaded.push(await uploadCompressedPhoto(f, 'memo'));
+      if (isEdit) setEditPhotos((prev) => [...prev, ...uploaded]);
+      else setDraftPhotos((prev) => [...prev, ...uploaded]);
+    } catch {
+      alert('사진 업로드 실패');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handlePasteMemoImage = async (isEdit: boolean) => {
+    const res = await readImagesFromClipboard();
+    if (res.error) { alert(res.error); return; }
+    await uploadMemoFiles(res.files, isEdit);
+  };
+
   const removeMemo = async (id: string) => {
+    const target = memos.find((x) => x.id === id);
+    if (!confirm('이 메모를 삭제할까요?\n(삭제 후 최근 5개까지 상단 [복구]에서 되돌릴 수 있습니다)')) return;
+    if (target) {
+      pushTrashItem('memos', '메모', target.content.split('\n')[0] || '메모', target as unknown as Record<string, unknown>);
+    }
     setMemos((prev) => prev.filter((x) => x.id !== id));
     if (id.startsWith('pending_')) {
       removePendingOp(id);
@@ -174,21 +205,40 @@ export function MemoTab() {
           onKeyDown={(e) => {
             if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') addMemo();
           }}
+          onPaste={(e) => {
+            const imgs = extractImagesFromClipboardEvent(e);
+            if (imgs.length > 0) {
+              e.preventDefault();
+              uploadMemoFiles(imgs, false);
+            }
+          }}
           placeholder="상시 기억할 정보나 빠른 메모를 적어두세요 (Ctrl+Enter 저장)"
         />
 
         <PhotoStrip photos={draftPhotos} onRemove={(idx) => setDraftPhotos((prev) => prev.filter((_, i) => i !== idx))} />
 
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <button
-            type="button"
-            className="btn-ghost"
-            onClick={() => fileRef.current?.click()}
-            disabled={uploading}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid #d1d5db' }}
-          >
-            <Camera size={13} /> {uploading ? '압축중...' : '사진 첨부'}
-          </button>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => fileRef.current?.click()}
+              disabled={uploading}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid #d1d5db' }}
+            >
+              <Camera size={13} /> {uploading ? '압축중...' : '사진 첨부'}
+            </button>
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => handlePasteMemoImage(false)}
+              disabled={uploading}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 3, border: '1px solid #d1d5db', fontSize: 11 }}
+              title="복사한 사진 붙여넣기 (Ctrl+V)"
+            >
+              📋 붙여넣기
+            </button>
+          </div>
           <input ref={fileRef} type="file" accept="image/*" multiple onChange={(e) => handlePhotoPick(e, false)} style={{ display: 'none' }} />
           <input ref={editFileRef} type="file" accept="image/*" multiple onChange={(e) => handlePhotoPick(e, true)} style={{ display: 'none' }} />
           <button className="btn-primary" onClick={addMemo}>메모 저장</button>
@@ -202,7 +252,7 @@ export function MemoTab() {
           <div key={m.id} className="card" style={{ borderColor: m.pinned ? 'var(--accent)' : '#e5e7eb' }}>
             {editingId === m.id ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <textarea rows={4} value={editDraft} onChange={(e) => setEditDraft(e.target.value)} />
+                <textarea rows={4} value={editDraft} onChange={(e) => setEditDraft(e.target.value)} onPaste={(e) => { const imgs = extractImagesFromClipboardEvent(e); if (imgs.length > 0) { e.preventDefault(); uploadMemoFiles(imgs, true); } }} />
                 <PhotoStrip photos={editPhotos} onRemove={(idx) => setEditPhotos((prev) => prev.filter((_, i) => i !== idx))} />
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <button

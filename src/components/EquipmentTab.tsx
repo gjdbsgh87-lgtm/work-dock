@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Camera, Cpu, Pencil, Trash2 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { PhotoItem, uploadCompressedPhoto } from '../lib/imageUpload';
+import { pushTrashItem } from '../lib/trashStack';
+import { extractImagesFromClipboardEvent, readImagesFromClipboard } from '../lib/clipboardImage';
 import { EquipmentItem, fetchEquipmentsCached, normalizeEquipKey } from '../lib/equipmentMatch';
 import { PhotoStrip } from './PhotoStrip';
 
@@ -40,7 +42,10 @@ export function EquipmentTab() {
       .channel('realtime-equipments-v55')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'equipments' }, loadAll)
       .subscribe();
+    const onRestored = () => loadAll();
+    window.addEventListener('sidenote:restored', onRestored);
     return () => {
+      window.removeEventListener('sidenote:restored', onRestored);
       supabase.removeChannel(ch);
     };
   }, []);
@@ -116,8 +121,34 @@ export function EquipmentTab() {
     setForm(EMPTY_FORM);
   };
 
+  const uploadEquipmentFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    setUploadingPhoto(true);
+    try {
+      const uploaded: PhotoItem[] = [];
+      for (const f of files) {
+        uploaded.push(await uploadCompressedPhoto(f, 'equipments', photoTag));
+      }
+      setForm((prev) => ({ ...prev, photos: [...prev.photos, ...uploaded] }));
+    } catch {
+      alert('사진 업로드 실패');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const handlePasteEquipmentPhoto = async () => {
+    const res = await readImagesFromClipboard();
+    if (res.error) { alert(res.error); return; }
+    await uploadEquipmentFiles(res.files);
+  };
+
   const removeEquipment = async (id: string) => {
-    if (!confirm('이 장비를 도감에서 삭제할까요?')) return;
+    const target = items.find((item) => item.id === id);
+    if (!confirm(`'${target?.model_code || '이 장비'}'을(를) 도감에서 삭제할까요?\n(삭제 후 최근 5개까지 상단 [복구]에서 되돌릴 수 있습니다)`)) return;
+    if (target) {
+      pushTrashItem('equipments', '장비도감', target.model_code || '장비', target as unknown as Record<string, unknown>);
+    }
     setItems((prev) => prev.filter((item) => item.id !== id));
     if (editingId === id) setEditingId(null);
     const { error } = await supabase.from('equipments').delete().eq('id', id);
@@ -181,6 +212,10 @@ export function EquipmentTab() {
       <textarea
         rows={2}
         value={form.spec_memo}
+        onPaste={(e) => {
+          const imgs = extractImagesFromClipboardEvent(e);
+          if (imgs.length > 0) { e.preventDefault(); uploadEquipmentFiles(imgs); }
+        }}
         onChange={(e) => setForm({ ...form, spec_memo: e.target.value })}
         placeholder="포트/케이블/커넥트 연결 팁 (예: 시리얼 COM1, 젠더 필요 등)"
         style={{ fontSize: 12, background: '#fff' }}
@@ -197,6 +232,16 @@ export function EquipmentTab() {
           style={{ border: '1px solid #d1d5db', background: '#fff', display: 'inline-flex', alignItems: 'center', gap: 4 }}
         >
           <Camera size={13} /> {uploadingPhoto ? '압축중...' : '사진 추가'}
+        </button>
+        <button
+          type="button"
+          className="btn-ghost"
+          onClick={handlePasteEquipmentPhoto}
+          disabled={uploadingPhoto}
+          style={{ border: '1px solid #d1d5db', background: '#fff', display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11 }}
+          title="복사한 사진 붙여넣기 (Ctrl+V)"
+        >
+          📋 붙여넣기
         </button>
       </div>
       <PhotoStrip photos={form.photos} onRemove={(idx) => setForm((prev) => ({ ...prev, photos: prev.photos.filter((_, i) => i !== idx) }))} />
