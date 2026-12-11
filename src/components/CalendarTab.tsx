@@ -1,12 +1,33 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bell, Building2, Camera, Check, CheckSquare, ChevronLeft, ChevronRight, Copy, ExternalLink, MapPin, Pencil, Plus, Repeat, Square, Trash2, X } from 'lucide-react';
+import {
+  Bell,
+  Building2,
+  Camera,
+  Check,
+  CheckSquare,
+  ChevronLeft,
+  ChevronRight,
+  ClipboardList,
+  Copy,
+  Download,
+  ExternalLink,
+  MapPin,
+  Pencil,
+  Plus,
+  Repeat,
+  Square,
+  Trash2,
+  X
+} from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { fetchAllRows } from '../lib/fetchAll';
 import { PhotoItem, uploadCompressedPhoto } from '../lib/imageUpload';
 import { getPendingQueue, loadReadCache, saveReadCache, safeInsert } from '../lib/offlineQueue';
 import { PhotoStrip } from './PhotoStrip';
 import { extractHaramMapUrl } from './MapRouteModal';
 import { EquipmentItem, fetchEquipmentsCached } from '../lib/equipmentMatch';
 import { EquipmentPreviewBar } from './EquipmentPreviewBar';
+import { FieldReportModal, loadKakaoChecksMap, saveKakaoChecksForRecord } from './FieldReportModal';
 
 type EventKind = '일반' | '기념일' | '중요';
 type RepeatRule = 'none' | 'weekly' | 'monthly' | 'yearly';
@@ -36,7 +57,7 @@ type WorkRecord = {
   companies?: { name: string } | null;
 };
 
-type Company = { id: string; name: string };
+type Company = { id: string; name: string; biz_no?: string };
 type CachedDailyWeather = { date: string; code: number; tMin: number; tMax: number; windMax: number; precipProb: number };
 
 type ParsedRouteStop = {
@@ -55,6 +76,7 @@ type ParsedRoute = {
 
 const WORK_TYPES: WorkType[] = ['방문', '전화', '원격', '기타'];
 const ALERT_DAY_OPTIONS = [7, 3, 1];
+const KAKAO_ROOMS = ['영업방', '입출고방', '시리얼방', '커넥트서류'] as const;
 
 function fmt(y: number, m: number, d: number) {
   return `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
@@ -87,6 +109,16 @@ function getWeekRange(baseDateStr: string) {
   sun.setDate(mon.getDate() + 6);
   const f = (x: Date) => fmt(x.getFullYear(), x.getMonth(), x.getDate());
   return { start: f(mon), end: f(sun) };
+}
+
+function parseKakaoRoomsFromSummary(summary?: string): string[] {
+  if (!summary) return [];
+  const m = summary.match(/\[카톡공유:\s*([^\]]+)\]/);
+  if (!m) return [];
+  return m[1]
+    .split(/[·,]/)
+    .map((s) => s.trim())
+    .filter((s) => (KAKAO_ROOMS as readonly string[]).includes(s));
 }
 
 function parseSharedRouteText(raw: string): ParsedRoute | null {
@@ -146,13 +178,14 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
   const [equipments, setEquipments] = useState<EquipmentItem[]>([]);
 
   const [addMode, setAddMode] = useState<'work' | 'event'>('work');
+  const [showFieldReport, setShowFieldReport] = useState(false);
 
   // 일정 입력
   const [eventTitle, setEventTitle] = useState('');
   const [eventMemo, setEventMemo] = useState('');
   const [eventKind, setEventKind] = useState<EventKind>('일반');
 
-  // 일정 수정 (제목·조치내역/메모·날짜·구분·알림시간)
+  // 일정 수정
   const [editingEvId, setEditingEvId] = useState<string | null>(null);
   const [editEvDate, setEditEvDate] = useState('');
   const [editEvTitle, setEditEvTitle] = useState('');
@@ -164,9 +197,11 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
   const [alertDays, setAlertDays] = useState<number[]>([1]);
   const [alertSlot, setAlertSlot] = useState<AlertSlot>('am');
 
-  // 업무기록 입력
+  // 업무기록 입력 + 검색형 업체 선택
   const [workType, setWorkType] = useState<WorkType>('방문');
   const [companyId, setCompanyId] = useState('');
+  const [companySearch, setCompanySearch] = useState('');
+  const [showCompanyPick, setShowCompanyPick] = useState(false);
   const [workSummary, setWorkSummary] = useState('');
   const [workPhotos, setWorkPhotos] = useState<PhotoItem[]>([]);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
@@ -174,19 +209,26 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
   const [quickCompanyName, setQuickCompanyName] = useState('');
   const workFileRef = useRef<HTMLInputElement | null>(null);
 
-  // 업무기록 수정
+  // 업무기록 수정 (사진 추가/삭제 포함)
   const [editingRecId, setEditingRecId] = useState<string | null>(null);
   const [editRecType, setEditRecType] = useState<WorkType>('방문');
   const [editRecCompanyId, setEditRecCompanyId] = useState('');
   const [editRecSummary, setEditRecSummary] = useState('');
+  const [editRecPhotos, setEditRecPhotos] = useState<PhotoItem[]>([]);
+  const [uploadingEditPhoto, setUploadingEditPhoto] = useState(false);
+  const editWorkFileRef = useRef<HTMLInputElement | null>(null);
 
-  // 경로 텍스트 가져오기 모달/패널 (기본값: 일정 1건으로 등록)
+  // 카톡방 전송 완료 체크 상태
+  const [kakaoChecks, setKakaoChecks] = useState<Record<string, string[]>>(() => loadKakaoChecksMap());
+
+  // 경로 텍스트 가져오기
   const [routeImportOpen, setRouteImportOpen] = useState(false);
   const [routeRawText, setRouteRawText] = useState('');
   const [routeImportMode, setRouteImportMode] = useState<'single' | 'split'>('single');
   const [routeImportMsg, setRouteImportMsg] = useState('');
 
   const [copiedWeekly, setCopiedWeekly] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
 
   useEffect(() => {
     if (initialDate) {
@@ -202,11 +244,9 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
   const loadCompanies = async () => {
     try {
       if (!navigator.onLine) throw new Error('offline');
-      const { data } = await supabase.from('companies').select('id, name').order('name');
-      if (data) {
-        saveReadCache('companies_lite', data);
-        setCompanies(data);
-      }
+      const data = await fetchAllRows<Company>('companies', 'id, name, biz_no', 'name', true);
+      saveReadCache('companies_lite', data);
+      setCompanies(data);
     } catch {
       setCompanies(await loadReadCache<Company[]>('companies_lite', []));
     }
@@ -281,7 +321,7 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
   useEffect(() => {
     loadMonth();
     const channel = supabase
-      .channel(`realtime-cal-v50-${year}-${month}`)
+      .channel(`realtime-cal-v60-${year}-${month}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'calendar_events' }, loadMonth)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'visit_logs' }, loadMonth)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'companies' }, loadCompanies)
@@ -302,7 +342,7 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
         const clip = await navigator.clipboard.readText();
         if (parseSharedRouteText(clip)) setRouteRawText(clip);
       } catch {
-        // ignore permission error
+        // ignore
       }
     }
   };
@@ -445,6 +485,7 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
       setQuickCompanyName('');
       setShowQuickCompany(false);
       setCompanyId(data.id);
+      setCompanySearch(data.name);
       loadCompanies();
     }
   };
@@ -462,6 +503,22 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
       alert('사진 업로드 실패. 네트워크를 확인해 주세요.');
     } finally {
       setUploadingPhoto(false);
+    }
+  };
+
+  const handleEditWorkPhotoPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+    setUploadingEditPhoto(true);
+    try {
+      const uploaded: PhotoItem[] = [];
+      for (const f of files) uploaded.push(await uploadCompressedPhoto(f, 'work'));
+      setEditRecPhotos((prev) => [...prev, ...uploaded]);
+    } catch {
+      alert('사진 업로드 실패. 네트워크를 확인해 주세요.');
+    } finally {
+      setUploadingEditPhoto(false);
     }
   };
 
@@ -487,6 +544,7 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
     );
     setWorkSummary('');
     setCompanyId('');
+    setCompanySearch('');
     setWorkPhotos([]);
     loadMonth();
   };
@@ -494,13 +552,33 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
   const saveEditRecord = async (id: string) => {
     await supabase
       .from('visit_logs')
-      .update({ work_type: editRecType, company_id: editRecCompanyId || null, summary: editRecSummary.trim() })
+      .update({
+        work_type: editRecType,
+        company_id: editRecCompanyId || null,
+        summary: editRecSummary.trim(),
+        photos: editRecPhotos
+      })
       .eq('id', id);
     setEditingRecId(null);
+    loadMonth();
   };
 
   const removeWorkRecord = async (id: string) => {
     await supabase.from('visit_logs').delete().eq('id', id);
+  };
+
+  const getRecordKakaoRooms = (rec: WorkRecord): string[] => {
+    if (Object.prototype.hasOwnProperty.call(kakaoChecks, rec.id)) {
+      return kakaoChecks[rec.id] || [];
+    }
+    return parseKakaoRoomsFromSummary(rec.summary);
+  };
+
+  const toggleRecordKakaoRoom = (rec: WorkRecord, room: string) => {
+    const cur = getRecordKakaoRooms(rec);
+    const next = cur.includes(room) ? cur.filter((r) => r !== room) : [...cur, room];
+    saveKakaoChecksForRecord(rec.id, next);
+    setKakaoChecks((prev) => ({ ...prev, [rec.id]: next }));
   };
 
   const copyWeeklySummary = async () => {
@@ -594,6 +672,53 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
     setTimeout(() => setCopiedWeekly(false), 2000);
   };
 
+  const exportMonthExcel = async () => {
+    setExportingExcel(true);
+    try {
+      const XLSX = await import('xlsx');
+      const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}`;
+      const recRows = records
+        .slice()
+        .sort((a, b) => a.visit_date.localeCompare(b.visit_date))
+        .map((r) => ({
+          날짜: r.visit_date,
+          구분: r.work_type || '방문',
+          가맹점명: r.companies?.name || '일반 업무',
+          업무내용: r.summary || '',
+          카톡공유방: getRecordKakaoRooms(r).join(', '),
+          사진수: r.photos?.length || 0
+        }));
+
+      const monthEvents = allEvents
+        .filter((ev) => ev.event_date.startsWith(monthPrefix))
+        .sort((a, b) => a.event_date.localeCompare(b.event_date))
+        .map((ev) => ({
+          날짜: ev.event_date,
+          구분: ev.event_kind || '일반',
+          상태: ev.done ? '완료' : '예정',
+          제목: ev.title,
+          상세메모: ev.memo || ''
+        }));
+
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.json_to_sheet(recRows.length > 0 ? recRows : [{ 안내: '해당 월 업무기록 없음' }]),
+        '업무기록'
+      );
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.json_to_sheet(monthEvents.length > 0 ? monthEvents : [{ 안내: '해당 월 일정 없음' }]),
+        '일정'
+      );
+      XLSX.writeFile(wb, `SideNote_${year}년${String(month + 1).padStart(2, '0')}월_업무기록.xlsx`);
+    } catch {
+      alert('엑셀 내보내기에 실패했습니다.');
+    } finally {
+      setExportingExcel(false);
+    }
+  };
+
   const today = todayStr();
   const upcomingBadges: { label: string; dday: number; date: string; kind: EventKind }[] = [];
   for (let offset = 0; offset <= 7; offset++) {
@@ -617,6 +742,17 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
   const recordDateSet = new Set(records.map((r) => r.visit_date));
   const selectedEvents = allEvents.filter((ev) => matchesDate(ev, selected));
   const selectedRecords = records.filter((r) => r.visit_date === selected);
+
+  // 이번 달 통계
+  const monthVisitCnt = records.filter((r) => (r.work_type || '방문') === '방문').length;
+  const monthCallCnt = records.filter((r) => r.work_type === '전화').length;
+  const monthRemoteCnt = records.filter((r) => r.work_type === '원격').length;
+
+  // 검색형 업체 선택 후보
+  const cq = companySearch.trim().toLowerCase();
+  const filteredCompanies = cq
+    ? companies.filter((c) => c.name.toLowerCase().includes(cq) || (c.biz_no || '').includes(cq)).slice(0, 20)
+    : companies.slice(0, 15);
 
   let selectedForecast: CachedDailyWeather | undefined;
   try {
@@ -669,17 +805,28 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
       )}
 
       <div className="card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 4 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
             <button className="btn-ghost" onClick={prevMonth} style={{ padding: 4 }}><ChevronLeft size={16} /></button>
-            <strong style={{ fontSize: 14, minWidth: 88, textAlign: 'center' }}>{year}년 {month + 1}월</strong>
+            <strong style={{ fontSize: 14, minWidth: 82, textAlign: 'center' }}>{year}년 {month + 1}월</strong>
             <button className="btn-ghost" onClick={nextMonth} style={{ padding: 4 }}><ChevronRight size={16} /></button>
             <button className="btn-ghost" onClick={goToday} style={{ color: 'var(--accent)', fontWeight: 700, fontSize: 11 }}>오늘</button>
           </div>
-          <button className="btn-primary" onClick={copyWeeklySummary} style={{ fontSize: 11, padding: '5px 8px', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            {copiedWeekly ? <Check size={12} /> : <Copy size={12} />}
-            {copiedWeekly ? '복사됨' : '주간요약'}
-          </button>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <button
+              type="button"
+              onClick={exportMonthExcel}
+              disabled={exportingExcel}
+              title="이번 달 업무기록·일정 엑셀 다운로드"
+              style={{ fontSize: 11, padding: '5px 7px', borderRadius: 7, background: '#ecfdf5', color: '#047857', border: '1px solid #a7f3d0', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 3 }}
+            >
+              <Download size={12} /> {exportingExcel ? '...' : '엑셀'}
+            </button>
+            <button className="btn-primary" onClick={copyWeeklySummary} style={{ fontSize: 11, padding: '5px 8px', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              {copiedWeekly ? <Check size={12} /> : <Copy size={12} />}
+              {copiedWeekly ? '복사됨' : '주간요약'}
+            </button>
+          </div>
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', textAlign: 'center', fontSize: 11, color: '#6b7280', marginBottom: 4 }}>
@@ -724,22 +871,34 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
           })}
         </div>
 
-        <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', fontSize: 10, color: '#6b7280', marginTop: 6 }}>
-          <span style={{ color: '#e11d48' }}>● 기념/중요</span>
-          <span style={{ color: 'var(--accent)' }}>● 일정</span>
-          <span style={{ color: '#f59e0b' }}>● 업무기록</span>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 10, color: '#6b7280', marginTop: 6, paddingTop: 6, borderTop: '1px solid #f3f4f6' }}>
+          <span style={{ fontWeight: 600, color: '#374151' }}>
+            이번 달 기록 {records.length}건 (방문 {monthVisitCnt} · 전화 {monthCallCnt} · 원격 {monthRemoteCnt})
+          </span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <span style={{ color: '#e11d48' }}>● 기념/중요</span>
+            <span style={{ color: 'var(--accent)' }}>● 일정</span>
+            <span style={{ color: '#f59e0b' }}>● 업무기록</span>
+          </div>
         </div>
       </div>
 
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <strong style={{ fontSize: 13 }}>{selected} 기록</strong>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
             {selectedForecast && (
               <span style={{ fontSize: 11, color: 'var(--accent)', background: 'var(--accent-soft)', padding: '2px 7px', borderRadius: 999 }}>
                 {selectedForecast.tMin}°/{selectedForecast.tMax}°
               </span>
             )}
+            <button
+              type="button"
+              onClick={() => setShowFieldReport(true)}
+              style={{ fontSize: 11, padding: '3px 9px', borderRadius: 999, background: '#fef08a', color: '#713f12', border: '1px solid #facc15', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 3 }}
+            >
+              <ClipboardList size={11} /> 현장보고
+            </button>
             <button
               type="button"
               onClick={openRouteImporter}
@@ -816,11 +975,51 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
               ))}
             </div>
 
-            <div style={{ display: 'flex', gap: 5 }}>
-              <select value={companyId} onChange={(e) => setCompanyId(e.target.value)} style={{ flex: 1, fontSize: 12, padding: '6px 8px' }}>
-                <option value="">방문업체 선택 (선택 안 하면 일반 업무)</option>
-                {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-              </select>
+            {/* 검색형 업체 선택 (전체 1,600+ 가맹점 지원) */}
+            <div style={{ display: 'flex', gap: 5, position: 'relative' }}>
+              <div style={{ flex: 1, position: 'relative' }}>
+                <input
+                  value={companySearch}
+                  onFocus={() => setShowCompanyPick(true)}
+                  onBlur={() => setTimeout(() => setShowCompanyPick(false), 160)}
+                  onChange={(e) => {
+                    setCompanySearch(e.target.value);
+                    setCompanyId('');
+                    setShowCompanyPick(true);
+                  }}
+                  placeholder={`방문업체 검색 (${companies.length}곳 중 선택, 비우면 일반업무)`}
+                  style={{ width: '100%', fontSize: 12, padding: '6px 26px 6px 8px', borderColor: companyId ? 'var(--accent)' : undefined }}
+                />
+                {(companySearch || companyId) && (
+                  <button
+                    type="button"
+                    onClick={() => { setCompanyId(''); setCompanySearch(''); }}
+                    style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)', color: '#9ca3af', padding: 2 }}
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+                {showCompanyPick && filteredCompanies.length > 0 && (
+                  <div style={{ position: 'absolute', left: 0, right: 0, top: '100%', marginTop: 2, background: '#fff', border: '1px solid #d1d5db', borderRadius: 8, boxShadow: '0 6px 18px rgba(0,0,0,0.12)', maxHeight: 180, overflowY: 'auto', zIndex: 30 }}>
+                    {filteredCompanies.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onMouseDown={(ev) => {
+                          ev.preventDefault();
+                          setCompanyId(c.id);
+                          setCompanySearch(c.name);
+                          setShowCompanyPick(false);
+                        }}
+                        style={{ width: '100%', textAlign: 'left', padding: '6px 9px', fontSize: 12, borderBottom: '1px solid #f3f4f6', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: companyId === c.id ? 'var(--accent-soft)' : '#fff' }}
+                      >
+                        <span style={{ fontWeight: 600 }}>{c.name}</span>
+                        {c.biz_no && <span style={{ fontSize: 10, color: '#9ca3af' }}>{c.biz_no}</span>}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
               <button type="button" className="btn-ghost" onClick={() => setShowQuickCompany((v) => !v)} style={{ color: 'var(--accent)', fontWeight: 600, whiteSpace: 'nowrap' }}>
                 + 업체
               </button>
@@ -1045,56 +1244,121 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
         <div style={{ borderTop: '1px solid #e5e7eb', paddingTop: 8 }}>
           <div style={{ fontSize: 11, fontWeight: 700, color: '#6b7280', marginBottom: 4 }}>업무기록 ({selectedRecords.length})</div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {selectedRecords.map((rec) => (
-              <div key={rec.id} style={{ padding: 8, borderRadius: 9, background: '#f9fafb', border: '1px solid #f3f4f6' }}>
-                {editingRecId === rec.id ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                    <div style={{ display: 'flex', gap: 4 }}>
-                      {WORK_TYPES.map((t) => (
-                        <button key={t} type="button" onClick={() => setEditRecType(t)} style={{ flex: 1, fontSize: 11, padding: '3px 0', borderRadius: 6, background: editRecType === t ? 'var(--accent)' : '#e5e7eb', color: editRecType === t ? '#fff' : '#374151' }}>{t}</button>
-                      ))}
-                    </div>
-                    <select value={editRecCompanyId} onChange={(e) => setEditRecCompanyId(e.target.value)} style={{ fontSize: 12, padding: '5px 7px' }}>
-                      <option value="">방문업체 없음 (일반 업무)</option>
-                      {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                    </select>
-                    <textarea rows={2} value={editRecSummary} onChange={(e) => setEditRecSummary(e.target.value)} style={{ fontSize: 12 }} />
-                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
-                      <button className="btn-ghost" onClick={() => setEditingRecId(null)}><X size={13} /></button>
-                      <button className="btn-primary" onClick={() => saveEditRecord(rec.id)} style={{ padding: '4px 10px' }}><Check size={13} /></button>
-                    </div>
-                  </div>
-                ) : (
-                  <>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
-                      <div style={{ fontSize: 12, lineHeight: 1.5, whiteSpace: 'pre-wrap' }}>
-                        <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 6, marginRight: 5, background: rec.work_type === '전화' ? '#ecfdf5' : rec.work_type === '원격' ? '#f5f3ff' : '#fef3c7', color: rec.work_type === '전화' ? '#047857' : rec.work_type === '원격' ? '#6d28d9' : '#b45309' }}>
-                          {rec.work_type || '방문'}
-                        </span>
-                        {rec.companies?.name && (
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 700, color: 'var(--accent)', background: 'var(--accent-soft)', padding: '1px 6px', borderRadius: 6, marginRight: 6, fontSize: 11 }}>
-                            <Building2 size={11} /> {rec.companies.name}
-                          </span>
-                        )}
-                        <span>{rec.summary || '(기록)'}</span>
+            {selectedRecords.map((rec) => {
+              const recRooms = getRecordKakaoRooms(rec);
+              return (
+                <div key={rec.id} style={{ padding: 8, borderRadius: 9, background: '#f9fafb', border: '1px solid #f3f4f6' }}>
+                  {editingRecId === rec.id ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        {WORK_TYPES.map((t) => (
+                          <button key={t} type="button" onClick={() => setEditRecType(t)} style={{ flex: 1, fontSize: 11, padding: '3px 0', borderRadius: 6, background: editRecType === t ? 'var(--accent)' : '#e5e7eb', color: editRecType === t ? '#fff' : '#374151' }}>{t}</button>
+                        ))}
                       </div>
-                      <div style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
-                        <button className="btn-ghost" onClick={() => { setEditingRecId(rec.id); setEditRecType(rec.work_type || '방문'); setEditRecCompanyId(rec.company_id || ''); setEditRecSummary(rec.summary || ''); }}>
-                          <Pencil size={12} />
+                      <select value={editRecCompanyId} onChange={(e) => setEditRecCompanyId(e.target.value)} style={{ fontSize: 12, padding: '5px 7px' }}>
+                        <option value="">방문업체 없음 (일반 업무)</option>
+                        {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                      </select>
+                      <textarea rows={3} value={editRecSummary} onChange={(e) => setEditRecSummary(e.target.value)} style={{ fontSize: 12 }} />
+                      <PhotoStrip
+                        photos={editRecPhotos}
+                        onRemove={(idx) => setEditRecPhotos((prev) => prev.filter((_, i) => i !== idx))}
+                      />
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
+                        <button
+                          type="button"
+                          className="btn-ghost"
+                          onClick={() => editWorkFileRef.current?.click()}
+                          disabled={uploadingEditPhoto}
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid #d1d5db', fontSize: 11 }}
+                        >
+                          <Camera size={12} /> {uploadingEditPhoto ? '압축중...' : '사진 추가'}
                         </button>
-                        <button className="btn-ghost" onClick={() => removeWorkRecord(rec.id)}><Trash2 size={12} /></button>
+                        <input ref={editWorkFileRef} type="file" accept="image/*" multiple onChange={handleEditWorkPhotoPick} style={{ display: 'none' }} />
+                        <div style={{ display: 'flex', gap: 4 }}>
+                          <button type="button" className="btn-ghost" onClick={() => setEditingRecId(null)}><X size={13} /></button>
+                          <button type="button" className="btn-primary" onClick={() => saveEditRecord(rec.id)} style={{ padding: '4px 10px' }}><Check size={13} /></button>
+                        </div>
                       </div>
                     </div>
-                    <EquipmentPreviewBar text={rec.summary || ''} equipments={equipments} onUpdated={loadEquipments} />
-                    <PhotoStrip photos={rec.photos} />
-                  </>
-                )}
-              </div>
-            ))}
+                  ) : (
+                    <>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                        <div style={{ fontSize: 12, lineHeight: 1.5, whiteSpace: 'pre-wrap' }}>
+                          <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 6, marginRight: 5, background: rec.work_type === '전화' ? '#ecfdf5' : rec.work_type === '원격' ? '#f5f3ff' : '#fef3c7', color: rec.work_type === '전화' ? '#047857' : rec.work_type === '원격' ? '#6d28d9' : '#b45309' }}>
+                            {rec.work_type || '방문'}
+                          </span>
+                          {rec.companies?.name && (
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 700, color: 'var(--accent)', background: 'var(--accent-soft)', padding: '1px 6px', borderRadius: 6, marginRight: 6, fontSize: 11 }}>
+                              <Building2 size={11} /> {rec.companies.name}
+                            </span>
+                          )}
+                          <span>{rec.summary || '(기록)'}</span>
+                        </div>
+                        <div style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
+                          <button
+                            className="btn-ghost"
+                            onClick={() => {
+                              setEditingRecId(rec.id);
+                              setEditRecType(rec.work_type || '방문');
+                              setEditRecCompanyId(rec.company_id || '');
+                              setEditRecSummary(rec.summary || '');
+                              setEditRecPhotos(rec.photos || []);
+                            }}
+                          >
+                            <Pencil size={12} />
+                          </button>
+                          <button className="btn-ghost" onClick={() => removeWorkRecord(rec.id)}><Trash2 size={12} /></button>
+                        </div>
+                      </div>
+                      <EquipmentPreviewBar text={rec.summary || ''} equipments={equipments} onUpdated={loadEquipments} />
+                      <PhotoStrip photos={rec.photos} />
+
+                      {/* 카톡방 전송 완료 미니 체크 */}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', marginTop: 6, paddingTop: 5, borderTop: '1px dashed #e5e7eb' }}>
+                        <span style={{ fontSize: 10, color: '#9ca3af', fontWeight: 600 }}>카톡:</span>
+                        {KAKAO_ROOMS.map((room) => {
+                          const done = recRooms.includes(room);
+                          return (
+                            <button
+                              key={room}
+                              type="button"
+                              onClick={() => toggleRecordKakaoRoom(rec, room)}
+                              style={{
+                                fontSize: 10,
+                                padding: '2px 6px',
+                                borderRadius: 999,
+                                fontWeight: 700,
+                                background: done ? '#fef08a' : '#f3f4f6',
+                                color: done ? '#713f12' : '#6b7280',
+                                border: `1px solid ${done ? '#facc15' : '#e5e7eb'}`
+                              }}
+                            >
+                              {done ? '✓ ' : ''}{room}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
+                </div>
+              );
+            })}
             {selectedRecords.length === 0 && <div style={{ fontSize: 12, color: '#9ca3af' }}>등록된 업무기록 없음</div>}
           </div>
         </div>
       </div>
+
+      {showFieldReport && (
+        <FieldReportModal
+          defaultDate={selected}
+          onSaved={() => {
+            loadMonth();
+            setKakaoChecks(loadKakaoChecksMap());
+          }}
+          onClose={() => setShowFieldReport(false)}
+        />
+      )}
     </div>
   );
 }

@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Building2, Camera, Download, MapPin, MessageSquare, Navigation, Pencil, Phone, Trash2, Upload } from 'lucide-react';
-import * as XLSX from 'xlsx';
+import { Building2, Camera, ClipboardList, Download, MapPin, MessageSquare, Navigation, Pencil, Phone, Trash2, Upload } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { fetchAllRows } from '../lib/fetchAll';
 import { PhotoItem, uploadCompressedPhoto } from '../lib/imageUpload';
 import { loadReadCache, saveReadCache, safeInsert } from '../lib/offlineQueue';
 import { PhotoStrip } from './PhotoStrip';
 import { SmsModal } from './SmsModal';
+import { FieldReportModal } from './FieldReportModal';
 import { EquipmentItem, fetchEquipmentsCached } from '../lib/equipmentMatch';
 import { EquipmentPreviewBar } from './EquipmentPreviewBar';
 
@@ -154,6 +154,7 @@ export function CompanyTab(_props: { onOpenDay?: (date: string) => void; staleDa
   const [uploadMsg, setUploadMsg] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(60);
   const [smsTarget, setSmsTarget] = useState<{ name: string; phone: string } | null>(null);
+  const [reportTarget, setReportTarget] = useState<{ id: string; name: string } | null>(null);
   const [equipments, setEquipments] = useState<EquipmentItem[]>([]);
   const excelInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
@@ -178,7 +179,7 @@ export function CompanyTab(_props: { onOpenDay?: (date: string) => void; staleDa
     loadAll();
     loadEquipments();
     const ch = supabase
-      .channel('realtime-companies-v53')
+      .channel('realtime-companies-v60')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'companies' }, loadAll)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'equipments' }, loadEquipments)
       .subscribe();
@@ -187,7 +188,8 @@ export function CompanyTab(_props: { onOpenDay?: (date: string) => void; staleDa
     };
   }, []);
 
-  const downloadTemplate = () => {
+  const downloadTemplate = async () => {
+    const XLSX = await import('xlsx');
     const sampleRows = [
       {
         사업자ID: '100001',
@@ -359,6 +361,7 @@ export function CompanyTab(_props: { onOpenDay?: (date: string) => void; staleDa
         }
         rows = parseDelimitedText(decoded);
       } else {
+        const XLSX = await import('xlsx');
         const wb = XLSX.read(buf, { type: 'array' });
         rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[wb.SheetNames[0]], { defval: '' });
       }
@@ -544,14 +547,16 @@ export function CompanyTab(_props: { onOpenDay?: (date: string) => void; staleDa
     if (vanFilter !== 'ALL' && (c.van || '').toUpperCase() !== vanFilter) return false;
     const q = search.trim().toLowerCase();
     if (!q) return true;
-    const text = `${c.name} ${c.van} ${c.biz_no} ${c.owner_name} ${c.corp_name} ${c.biz_category} ${c.biz_item} ${c.address} ${c.tel} ${c.mobile} ${c.memo} ${c.vzon_id}`.toLowerCase();
+    const eqText = (c.installed_equipments || []).map((x) => `${x.name} ${x.category || ''} ${x.contract || ''}`).join(' ');
+    const histText = (c.support_history || []).map((h) => `${h.type || ''} ${h.summary || ''} ${h.charger || ''}`).join(' ');
+    const text = `${c.name} ${c.van} ${c.biz_no} ${c.owner_name} ${c.corp_name} ${c.biz_category} ${c.biz_item} ${c.address} ${c.tel} ${c.mobile} ${c.memo} ${c.vzon_id} ${eqText} ${histText}`.toLowerCase();
     return text.includes(q);
   });
 
   return (
     <div className="panel">
       <div style={{ display: 'flex', gap: 6 }}>
-        <input value={search} onChange={(e) => { setSearch(e.target.value); setVisibleLimit(60); }} placeholder="가맹점·VAN사·사업자번호·대표자·업종·주소 검색..." style={{ flex: 1, fontSize: 12, padding: '7px 10px' }} />
+        <input value={search} onChange={(e) => { setSearch(e.target.value); setVisibleLimit(60); }} placeholder="가맹점·VAN사·사업자번호·대표자·설치장비·이력 검색..." style={{ flex: 1, fontSize: 12, padding: '7px 10px' }} />
         <button className="btn-primary" onClick={() => { setEditingId(null); setForm(EMPTY_FORM); setFormOpen((v) => !v); }}>
           {formOpen && !editingId ? '닫기' : '+ 등록'}
         </button>
@@ -766,6 +771,13 @@ export function CompanyTab(_props: { onOpenDay?: (date: string) => void; staleDa
                 )}
                 <button
                   type="button"
+                  onClick={() => setReportTarget({ id: c.id, name: c.name })}
+                  style={{ fontSize: 11, padding: '3px 7px', borderRadius: 999, background: '#fef08a', color: '#713f12', border: '1px solid #facc15', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 700 }}
+                >
+                  <ClipboardList size={11} /> 보고
+                </button>
+                <button
+                  type="button"
                   onClick={() => setSmsTarget({ name: c.name, phone: primaryPhone })}
                   style={{ fontSize: 11, padding: '3px 7px', borderRadius: 999, background: '#ecfdf5', color: '#047857', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}
                 >
@@ -850,6 +862,14 @@ export function CompanyTab(_props: { onOpenDay?: (date: string) => void; staleDa
           rawStoreName={smsTarget.name}
           initialPhone={smsTarget.phone}
           onClose={() => setSmsTarget(null)}
+        />
+      )}
+
+      {reportTarget && (
+        <FieldReportModal
+          initialCompanyId={reportTarget.id}
+          initialCompanyName={reportTarget.name}
+          onClose={() => setReportTarget(null)}
         />
       )}
     </div>

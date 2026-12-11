@@ -1,9 +1,17 @@
-import { useEffect, useState } from 'react';
-import { ArrowDown, ArrowUp, Bell, FolderOpen, HardDrive, LogOut, Monitor, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, Bell, FileJson, FolderOpen, HardDrive, LogOut, Monitor, RefreshCw, X } from 'lucide-react';
 import { APP_VERSION, FontOption, TAB_META, THEME_PRESETS, TabId, UserPrefs } from '../lib/theme';
 import { disableWebPush, enableWebPush, getCurrentPushSubscription, isPushSupported, sendTestWebPush } from '../lib/pushClient';
 
 type DisplayInfo = { id: number; label: string };
+type BackupPreview = {
+  exportedAt?: string;
+  companies?: any[];
+  calendar_events?: any[];
+  visit_logs?: any[];
+  memos?: any[];
+  equipments?: any[];
+};
 
 export function SettingsModal({
   prefs,
@@ -27,6 +35,9 @@ export function SettingsModal({
   const [backupMsg, setBackupMsg] = useState('');
   const [pushOn, setPushOn] = useState(false);
   const [pushMsg, setPushMsg] = useState('');
+  const [backupView, setBackupView] = useState<BackupPreview | null>(null);
+  const [backupQuery, setBackupQuery] = useState('');
+  const backupFileRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (isDesktop && window.electronAPI?.getDisplays) {
@@ -73,9 +84,24 @@ export function SettingsModal({
     }
   };
 
+  const handleOpenBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (!f) return;
+    try {
+      const parsed = JSON.parse(await f.text()) as BackupPreview;
+      setBackupView(parsed);
+      setBackupQuery('');
+    } catch {
+      alert('올바른 SideNote 백업 JSON 파일이 아닙니다.');
+    }
+  };
+
+  const bq = backupQuery.trim().toLowerCase();
+
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(17, 24, 39, 0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50, padding: 12 }}>
-      <div className="card" style={{ width: '100%', maxWidth: 390, maxHeight: '90vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 13 }}>
+      <div className="card" style={{ width: '100%', maxWidth: 400, maxHeight: '90vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <strong style={{ fontSize: 14 }}>SideNote 설정 <span style={{ fontSize: 11, color: '#9ca3af', fontWeight: 500 }}>{APP_VERSION}</span></strong>
           <button className="btn-ghost" onClick={onClose}><X size={16} /></button>
@@ -122,37 +148,67 @@ export function SettingsModal({
           </div>
         )}
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <label style={{ fontSize: 12, fontWeight: 700 }}>미연락 업체 기준</label>
-            <select value={prefs.staleDays} onChange={(e) => onChange({ ...prefs, staleDays: Number(e.target.value) })} style={{ fontSize: 12, padding: '6px 8px' }}>
-              <option value={7}>7일 이상</option>
-              <option value={14}>14일 이상</option>
-              <option value={30}>30일 이상</option>
-              <option value={60}>60일 이상</option>
-            </select>
+        {/* 로컬 백업 & PC 앱 업데이트 */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 10, borderRadius: 10, background: '#f9fafb', border: '1px solid #e5e7eb' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ fontSize: 12, fontWeight: 700 }}>로컬 백업 (영구 보관)</span>
+            <span style={{ fontSize: 10, padding: '2px 6px', borderRadius: 999, background: '#ecfdf5', color: '#047857', fontWeight: 700 }}>자동 삭제 안 함</span>
           </div>
-          {isDesktop && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <label style={{ fontSize: 12, fontWeight: 700 }}>로컬 백업 보관</label>
-              <div style={{ fontSize: 12, padding: '6px 8px', borderRadius: 6, background: '#ecfdf5', color: '#047857', border: '1px solid #a7f3d0', fontWeight: 600 }}>
-                영구 보관 (자동 삭제 안 함)
-              </div>
-            </div>
-          )}
+          <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+            {isDesktop && isLoggedIn && (
+              <>
+                <button type="button" className="btn-ghost" onClick={async () => { if (!onRunBackupNow) return; setBackupMsg('전체 백업 중...'); setBackupMsg(await onRunBackupNow()); }} style={{ flex: 1, border: '1px solid #d1d5db', background: '#fff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, padding: '6px 8px', fontSize: 11 }}>
+                  <HardDrive size={12} /> 지금 백업
+                </button>
+                <button type="button" className="btn-ghost" onClick={() => window.electronAPI?.openBackupDir?.()} style={{ flex: 1, border: '1px solid #d1d5db', background: '#fff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, padding: '6px 8px', fontSize: 11 }}>
+                  <FolderOpen size={12} /> 백업 폴더
+                </button>
+              </>
+            )}
+            <button type="button" className="btn-ghost" onClick={() => backupFileRef.current?.click()} style={{ width: '100%', border: '1px solid #d1d5db', background: '#fff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, padding: '6px 8px', fontSize: 11, fontWeight: 600 }}>
+              <FileJson size={12} /> 백업 JSON 파일 열어보기 (오프라인 뷰어)
+            </button>
+            <input ref={backupFileRef} type="file" accept=".json" onChange={handleOpenBackupFile} style={{ display: 'none' }} />
+            {isDesktop && (
+              <button type="button" className="btn-ghost" onClick={() => window.electronAPI?.checkForUpdates?.()} style={{ width: '100%', border: '1px solid var(--accent-border)', background: 'var(--accent-soft)', color: 'var(--accent)', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, padding: '6px 8px', fontSize: 11, fontWeight: 700 }}>
+                <RefreshCw size={12} /> PC 앱(.exe) 업데이트 확인
+              </button>
+            )}
+          </div>
+          {backupMsg && <div style={{ fontSize: 11, color: 'var(--accent)', fontWeight: 600 }}>{backupMsg}</div>}
         </div>
 
-        {isDesktop && isLoggedIn && (
-          <div style={{ display: 'flex', gap: 6 }}>
-            <button type="button" className="btn-ghost" onClick={async () => { if (!onRunBackupNow) return; setBackupMsg('백업 중...'); setBackupMsg(await onRunBackupNow()); }} style={{ flex: 1, border: '1px solid #d1d5db', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, padding: '6px 8px' }}>
-              <HardDrive size={13} /> 지금 백업
-            </button>
-            <button type="button" className="btn-ghost" onClick={() => window.electronAPI?.openBackupDir?.()} style={{ flex: 1, border: '1px solid #d1d5db', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, padding: '6px 8px' }}>
-              <FolderOpen size={13} /> 백업 폴더
-            </button>
+        {/* 오프라인 백업 뷰어 */}
+        {backupView && (
+          <div style={{ padding: 9, borderRadius: 9, background: '#fffbeb', border: '1px solid #fde68a', display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong style={{ fontSize: 11, color: '#92400e' }}>
+                백업 열람 ({backupView.exportedAt?.slice(0, 10) || ''}) · 업체 {backupView.companies?.length || 0} / 기록 {backupView.visit_logs?.length || 0} / 일정 {backupView.calendar_events?.length || 0} / 장비 {backupView.equipments?.length || 0}
+              </strong>
+              <button type="button" className="btn-ghost" onClick={() => setBackupView(null)} style={{ padding: 2 }}><X size={13} /></button>
+            </div>
+            <input value={backupQuery} onChange={(e) => setBackupQuery(e.target.value)} placeholder="백업 내 상호·일정·메모 검색..." style={{ fontSize: 11, padding: '5px 7px', background: '#fff' }} />
+            <div style={{ maxHeight: 180, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11 }}>
+              {(backupView.companies || [])
+                .filter((c) => !bq || `${c.name} ${c.biz_no} ${c.address} ${c.mobile} ${c.tel}`.toLowerCase().includes(bq))
+                .slice(0, 20)
+                .map((c, i) => (
+                  <div key={`bc-${i}`} style={{ padding: '4px 6px', background: '#fff', borderRadius: 6 }}>
+                    <strong>[업체] {c.name}</strong> · {c.mobile || c.tel || '-'}<br />
+                    <span style={{ color: '#6b7280' }}>{c.address || ''}</span>
+                  </div>
+                ))}
+              {(backupView.visit_logs || [])
+                .filter((r) => !bq || `${r.visit_date} ${r.summary}`.toLowerCase().includes(bq))
+                .slice(0, 15)
+                .map((r, i) => (
+                  <div key={`br-${i}`} style={{ padding: '4px 6px', background: '#fff', borderRadius: 6 }}>
+                    <strong>[기록] {r.visit_date}</strong> {r.summary}
+                  </div>
+                ))}
+            </div>
           </div>
         )}
-        {backupMsg && <div style={{ fontSize: 11, color: 'var(--accent)' }}>{backupMsg}</div>}
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <label style={{ fontSize: 12, fontWeight: 700 }}>컬러 테마 (유사색 자동 조합)</label>

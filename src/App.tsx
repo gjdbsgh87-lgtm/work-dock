@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from './lib/supabase';
+import { fetchAllRows } from './lib/fetchAll';
 import { APP_VERSION, applyThemePrefs, loadPrefs, savePrefs, TAB_META, TabId, UserPrefs } from './lib/theme';
 import { flushPendingQueue, getPendingQueue, initOfflineQueue, onQueueChange, PendingOp } from './lib/offlineQueue';
 import { AuthGate } from './components/AuthGate';
@@ -45,6 +46,7 @@ declare global {
       saveBackup: (payload: unknown, retentionDays: number) => Promise<{ filePath: string; deleted: number; totalFiles: number }>;
       openBackupDir: () => Promise<string>;
       reloadApp: () => Promise<void>;
+      checkForUpdates?: () => Promise<unknown>;
       notify: (title: string, body: string) => Promise<void>;
       closeApp: () => Promise<void>;
       onExpandedChanged: (cb: (expanded: boolean) => void) => () => void;
@@ -155,22 +157,24 @@ export default function App() {
 
   const runLocalBackup = async (): Promise<string> => {
     if (!isDesktop || !window.electronAPI?.saveBackup) return 'PC 전용 기능입니다.';
-    const [memos, events, companies, visits] = await Promise.all([
-      supabase.from('memos').select('*'),
-      supabase.from('calendar_events').select('*'),
-      supabase.from('companies').select('*'),
-      supabase.from('visit_logs').select('*')
+    const [memos, events, companies, visits, equipments] = await Promise.all([
+      fetchAllRows<Record<string, unknown>>('memos', '*', 'updated_at', false),
+      fetchAllRows<Record<string, unknown>>('calendar_events', '*', 'event_date', false),
+      fetchAllRows<Record<string, unknown>>('companies', '*', 'name', true),
+      fetchAllRows<Record<string, unknown>>('visit_logs', '*', 'visit_date', false),
+      fetchAllRows<Record<string, unknown>>('equipments', '*', 'created_at', false)
     ]);
     const payload = {
       exportedAt: new Date().toISOString(),
-      memos: memos.data || [],
-      calendar_events: events.data || [],
-      companies: companies.data || [],
-      visit_logs: visits.data || []
+      memos,
+      calendar_events: events,
+      companies,
+      visit_logs: visits,
+      equipments
     };
     const res = await window.electronAPI.saveBackup(payload, prefs.backupRetentionDays);
     localStorage.setItem('sidenote_last_backup_date', fmtDate(new Date()));
-    return `백업 완료 (보관 ${res.totalFiles}개${res.deleted > 0 ? `, 만료 ${res.deleted}개 삭제` : ''})`;
+    return `백업 완료 (업체 ${companies.length}곳 · 장비 ${equipments.length}건 · 총 보관 ${res.totalFiles}개)`;
   };
 
   useEffect(() => {

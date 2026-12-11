@@ -13,7 +13,7 @@ export type UserPrefs = {
   backupRetentionDays: number;
 };
 
-export const APP_VERSION = 'v5.6.2';
+export const APP_VERSION = 'v6.0';
 
 export const TAB_META: Record<TabId, { label: string }> = {
   calendar: { label: '달력' },
