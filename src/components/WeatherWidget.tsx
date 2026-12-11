@@ -20,6 +20,7 @@ type DailyForecast = {
   precipProb: number;
   windMax: number;
   gustMax: number;
+  isLongRange?: boolean;
 };
 type HourlyForecast = {
   time: string;
@@ -82,12 +83,13 @@ export function useWeatherData() {
     let alive = true;
     const fetchWeather = async () => {
       try {
+        // 1) 16일 정밀 예보 + 시간별 예보
         const url =
           `https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}` +
           `&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m,precipitation` +
           `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,wind_gusts_10m_max` +
           `&hourly=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,precipitation_probability,precipitation` +
-          `&wind_speed_unit=ms&forecast_days=7&timezone=Asia%2FSeoul`;
+          `&wind_speed_unit=ms&forecast_days=16&timezone=Asia%2FSeoul`;
         const res = await fetch(url);
         const data = await res.json();
         if (!alive) return;
@@ -103,20 +105,86 @@ export function useWeatherData() {
             precip: Number(data.current.precipitation?.toFixed(1) ?? 0)
           });
         }
+
+        let rows: DailyForecast[] = [];
         if (data.daily?.time) {
-          const rows: DailyForecast[] = data.daily.time.map((date: string, i: number) => ({
+          rows = data.daily.time.map((date: string, i: number) => ({
             date,
-            code: data.daily.weather_code[i],
-            tMax: Math.round(data.daily.temperature_2m_max[i]),
-            tMin: Math.round(data.daily.temperature_2m_min[i]),
+            code: data.daily.weather_code[i] ?? 0,
+            tMax: Math.round(data.daily.temperature_2m_max[i] ?? 0),
+            tMin: Math.round(data.daily.temperature_2m_min[i] ?? 0),
             precipSum: Number((data.daily.precipitation_sum[i] ?? 0).toFixed(1)),
             precipProb: data.daily.precipitation_probability_max[i] ?? 0,
             windMax: Number((data.daily.wind_speed_10m_max[i] ?? 0).toFixed(1)),
-            gustMax: Number((data.daily.wind_gusts_10m_max[i] ?? 0).toFixed(1))
+            gustMax: Number((data.daily.wind_gusts_10m_max[i] ?? 0).toFixed(1)),
+            isLongRange: false
           }));
+        }
+
+        // 2) 17~30일 장기 전망 (Open-Meteo Seasonal API) 추가
+        try {
+          const seasonalUrl =
+            `https://seasonal-api.open-meteo.com/v1/seasonal?latitude=${loc.lat}&longitude=${loc.lon}` +
+            `&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,wind_speed_10m_max` +
+            `&wind_speed_unit=ms&forecast_days=31&timezone=Asia%2FSeoul`;
+          const sRes = await fetch(seasonalUrl);
+          if (sRes.ok) {
+            const sData = await sRes.json();
+            if (alive && sData?.daily?.time) {
+              const existing = new Set(rows.map((r) => r.date));
+              const times: string[] = sData.daily.time;
+              // seasonal API는 앙상블 멤버(temperature_2m_max_member01...) 또는 단일 배열 반환
+              const pickAvg = (prefix: string, idx: number): number | null => {
+                if (Array.isArray(sData.daily[prefix]) && sData.daily[prefix][idx] != null) {
+                  return Number(sData.daily[prefix][idx]);
+                }
+                const keys = Object.keys(sData.daily).filter((k) => k.startsWith(`${prefix}_member`));
+                if (keys.length === 0) return null;
+                let sum = 0;
+                let cnt = 0;
+                for (const k of keys) {
+                  const v = sData.daily[k]?.[idx];
+                  if (typeof v === 'number' && !isNaN(v)) {
+                    sum += v;
+                    cnt++;
+                  }
+                }
+                return cnt > 0 ? sum / cnt : null;
+              };
+
+              for (let i = 0; i < times.length && rows.length < 30; i++) {
+                const date = times[i];
+                if (existing.has(date)) continue;
+                const tMax = pickAvg('temperature_2m_max', i);
+                const tMin = pickAvg('temperature_2m_min', i);
+                if (tMax == null || tMin == null) continue;
+                const precip = Math.max(0, pickAvg('precipitation_sum', i) ?? 0);
+                const wind = Math.max(0, pickAvg('wind_speed_10m_max', i) ?? 0);
+                const code = precip >= 3 ? 61 : precip >= 0.8 ? 3 : 0;
+                const precipProb = precip >= 5 ? 70 : precip >= 2 ? 50 : precip >= 0.5 ? 30 : 10;
+                rows.push({
+                  date,
+                  code,
+                  tMax: Math.round(tMax),
+                  tMin: Math.round(tMin),
+                  precipSum: Number(precip.toFixed(1)),
+                  precipProb,
+                  windMax: Number(wind.toFixed(1)),
+                  gustMax: Number((wind * 1.4).toFixed(1)),
+                  isLongRange: true
+                });
+              }
+            }
+          }
+        } catch {
+          // 장기 전망 실패 시 16일 정밀 예보만 표시
+        }
+
+        if (alive && rows.length > 0) {
           setDaily(rows);
           localStorage.setItem('dock_weather_daily_cache', JSON.stringify(rows));
         }
+
         if (data.hourly?.time) {
           const hRows: HourlyForecast[] = data.hourly.time.map((t: string, i: number) => ({
             time: t,
@@ -193,6 +261,7 @@ export function WeatherTab({
   const [status, setStatus] = useState('');
   const [expandedDate, setExpandedDate] = useState<string | null>(null);
   const [stepHours, setStepHours] = useState<1 | 3>(1);
+  const [rangeDays, setRangeDays] = useState<7 | 16 | 30>(30);
 
   const searchCity = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -266,6 +335,8 @@ export function WeatherTab({
       { timeout: 5000 }
     );
   };
+
+  const visibleDaily = daily.slice(0, rangeDays);
 
   return (
     <div className="panel">
@@ -348,88 +419,108 @@ export function WeatherTab({
       </div>
 
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <strong style={{ fontSize: 13 }}>주간 예보 (날짜 클릭 시 시간별 보기)</strong>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 4 }}>
+          <strong style={{ fontSize: 13 }}>한 달 날씨 예보 ({visibleDaily.length}일)</strong>
           <div style={{ display: 'flex', gap: 3 }}>
+            {([7, 16, 30] as const).map((r) => (
+              <button
+                key={r}
+                onClick={() => setRangeDays(r)}
+                style={{
+                  fontSize: 10,
+                  padding: '2px 7px',
+                  borderRadius: 6,
+                  fontWeight: 700,
+                  background: rangeDays === r ? 'var(--accent)' : '#f3f4f6',
+                  color: rangeDays === r ? '#fff' : '#4b5563'
+                }}
+              >
+                {r === 30 ? '한달(30일)' : `${r}일`}
+              </button>
+            ))}
             <button
-              onClick={() => setStepHours(1)}
-              style={{ fontSize: 10, padding: '2px 6px', borderRadius: 6, background: stepHours === 1 ? 'var(--accent)' : '#f3f4f6', color: stepHours === 1 ? '#fff' : '#4b5563' }}
+              onClick={() => setStepHours(stepHours === 1 ? 3 : 1)}
+              style={{ fontSize: 10, padding: '2px 6px', borderRadius: 6, background: '#f3f4f6', color: '#4b5563', marginLeft: 2 }}
+              title="시간별 간격 전환"
             >
-              1시간
-            </button>
-            <button
-              onClick={() => setStepHours(3)}
-              style={{ fontSize: 10, padding: '2px 6px', borderRadius: 6, background: stepHours === 3 ? 'var(--accent)' : '#f3f4f6', color: stepHours === 3 ? '#fff' : '#4b5563' }}
-            >
-              3시간
+              {stepHours}h
             </button>
           </div>
         </div>
 
-        {daily.map((d) => {
+        {visibleDaily.map((d, idx) => {
           const isOpen = expandedDate === d.date;
           const strongWind = d.windMax >= 8;
-          const dayHours = hourly.filter((h, idx) => h.date === d.date && (stepHours === 1 || idx % 3 === 0));
+          const dayHours = hourly.filter((h, hi) => h.date === d.date && (stepHours === 1 || hi % 3 === 0));
+          const showLongDivider = d.isLongRange && (idx === 0 || !visibleDaily[idx - 1]?.isLongRange);
 
           return (
-            <div key={d.date} style={{ borderRadius: 8, overflow: 'hidden', border: isOpen ? '1px solid var(--accent-border)' : '1px solid transparent' }}>
-              <button
-                onClick={() => setExpandedDate(isOpen ? null : d.date)}
-                style={{
-                  width: '100%',
-                  display: 'grid',
-                  gridTemplateColumns: '64px 24px 56px 1fr 56px 16px',
-                  alignItems: 'center',
-                  gap: 4,
-                  fontSize: 11,
-                  padding: '7px 8px',
-                  background: isOpen ? 'var(--accent-soft)' : strongWind ? '#fef2f2' : '#f9fafb',
-                  whiteSpace: 'nowrap',
-                  textAlign: 'left'
-                }}
-              >
-                <span style={{ fontWeight: 700 }}>{weekdayLabel(d.date)}</span>
-                <span>{weatherIcon(d.code)}</span>
-                <span>{d.tMin}°/{d.tMax}°</span>
-                <span style={{ color: strongWind ? '#dc2626' : '#374151', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {d.windMax}m/s (돌풍 {d.gustMax})
-                </span>
-                <span style={{ textAlign: 'right', color: 'var(--accent)', fontWeight: 600 }}>
-                  {d.precipProb}%{d.precipSum > 0 ? ` ${d.precipSum}mm` : ''}
-                </span>
-                <span style={{ color: '#9ca3af', display: 'flex', justifyContent: 'flex-end' }}>
-                  {isOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-                </span>
-              </button>
-
-              {isOpen && dayHours.length > 0 && (
-                <div style={{ background: '#ffffff', padding: '6px 8px', maxHeight: 240, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 3 }}>
-                  {dayHours.map((h) => (
-                    <div
-                      key={h.time}
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: '44px 22px 38px 1fr 66px',
-                        alignItems: 'center',
-                        fontSize: 11,
-                        padding: '3px 4px',
-                        borderBottom: '1px solid #f3f4f6',
-                        whiteSpace: 'nowrap'
-                      }}
-                    >
-                      <span style={{ fontWeight: 600, color: '#374151' }}>{h.hour}</span>
-                      <span>{weatherIcon(h.code)}</span>
-                      <span style={{ fontWeight: 700 }}>{h.temp}°</span>
-                      <span style={{ color: h.windSpeed >= 8 ? '#dc2626' : '#4b5563' }}>
-                        {windDirLabel(h.windDir)} {h.windSpeed}m/s (돌풍 {h.gust})
-                      </span>
-                      <span style={{ textAlign: 'right', color: 'var(--accent)' }}>
-                        {h.precipProb}%{h.precip > 0 ? ` ${h.precip}mm` : ''}
-                      </span>
-                    </div>
-                  ))}
+            <div key={d.date}>
+              {showLongDivider && (
+                <div style={{ fontSize: 10, fontWeight: 700, color: '#6b7280', background: '#f3f4f6', padding: '4px 8px', borderRadius: 6, marginBottom: 4, marginTop: 2 }}>
+                  📅 17~30일 장기 전망 (참고용 기온·강수 추세)
                 </div>
               )}
+              <div style={{ borderRadius: 8, overflow: 'hidden', border: isOpen ? '1px solid var(--accent-border)' : '1px solid transparent' }}>
+                <button
+                  onClick={() => dayHours.length > 0 && setExpandedDate(isOpen ? null : d.date)}
+                  style={{
+                    width: '100%',
+                    display: 'grid',
+                    gridTemplateColumns: '64px 24px 56px 1fr 56px 16px',
+                    alignItems: 'center',
+                    gap: 4,
+                    fontSize: 11,
+                    padding: '7px 8px',
+                    background: isOpen ? 'var(--accent-soft)' : strongWind ? '#fef2f2' : d.isLongRange ? '#fcfcfd' : '#f9fafb',
+                    whiteSpace: 'nowrap',
+                    textAlign: 'left',
+                    cursor: dayHours.length > 0 ? 'pointer' : 'default'
+                  }}
+                >
+                  <span style={{ fontWeight: 700 }}>{weekdayLabel(d.date)}</span>
+                  <span>{weatherIcon(d.code)}</span>
+                  <span>{d.tMin}°/{d.tMax}°</span>
+                  <span style={{ color: strongWind ? '#dc2626' : '#374151', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {d.isLongRange ? `풍속 ${d.windMax}m/s` : `${d.windMax}m/s (돌풍 ${d.gustMax})`}
+                  </span>
+                  <span style={{ textAlign: 'right', color: 'var(--accent)', fontWeight: 600 }}>
+                    {d.precipProb}%{d.precipSum > 0 ? ` ${d.precipSum}mm` : ''}
+                  </span>
+                  <span style={{ color: '#9ca3af', display: 'flex', justifyContent: 'flex-end' }}>
+                    {dayHours.length > 0 ? (isOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />) : null}
+                  </span>
+                </button>
+
+                {isOpen && dayHours.length > 0 && (
+                  <div style={{ background: '#ffffff', padding: '6px 8px', maxHeight: 240, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 3 }}>
+                    {dayHours.map((h) => (
+                      <div
+                        key={h.time}
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: '44px 22px 38px 1fr 66px',
+                          alignItems: 'center',
+                          fontSize: 11,
+                          padding: '3px 4px',
+                          borderBottom: '1px solid #f3f4f6',
+                          whiteSpace: 'nowrap'
+                        }}
+                      >
+                        <span style={{ fontWeight: 600, color: '#374151' }}>{h.hour}</span>
+                        <span>{weatherIcon(h.code)}</span>
+                        <span style={{ fontWeight: 700 }}>{h.temp}°</span>
+                        <span style={{ color: h.windSpeed >= 8 ? '#dc2626' : '#4b5563' }}>
+                          {windDirLabel(h.windDir)} {h.windSpeed}m/s (돌풍 {h.gust})
+                        </span>
+                        <span style={{ textAlign: 'right', color: 'var(--accent)' }}>
+                          {h.precipProb}%{h.precip > 0 ? ` ${h.precip}mm` : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           );
         })}

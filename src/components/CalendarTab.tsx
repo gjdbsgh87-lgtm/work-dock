@@ -27,7 +27,7 @@ import { PhotoStrip } from './PhotoStrip';
 import { extractHaramMapUrl } from './MapRouteModal';
 import { EquipmentItem, fetchEquipmentsCached } from '../lib/equipmentMatch';
 import { EquipmentPreviewBar } from './EquipmentPreviewBar';
-import { FieldReportModal, loadKakaoChecksMap, saveKakaoChecksForRecord } from './FieldReportModal';
+import { FieldReportModal, FieldTaskKind, loadKakaoChecksMap, saveKakaoChecksForRecord } from './FieldReportModal';
 
 type EventKind = '일반' | '기념일' | '중요';
 type RepeatRule = 'none' | 'weekly' | 'monthly' | 'yearly';
@@ -121,6 +121,36 @@ function parseKakaoRoomsFromSummary(summary?: string): string[] {
     .filter((s) => (KAKAO_ROOMS as readonly string[]).includes(s));
 }
 
+
+function parseMemoStops(memo?: string): ParsedRouteStop[] {
+  if (!memo) return [];
+  const stops: ParsedRouteStop[] = [];
+  for (const rawLine of memo.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    const m = line.match(/^(\d+)\.\s*(?:\[([^\]]+)\])?\s*([^-]+?)(?:\s*-\s*(.+))?$/);
+    if (m) {
+      const name = (m[3] || '').trim();
+      if (name && !name.startsWith('http')) {
+        stops.push({
+          order: Number(m[1]),
+          workType: (m[2] || '').trim(),
+          name,
+          note: (m[4] || '').trim()
+        });
+      }
+    }
+  }
+  return stops;
+}
+
+function inferTaskKind(workType?: string, note?: string): FieldTaskKind {
+  const s = `${workType || ''} ${note || ''}`;
+  if (/입고|출고/.test(s)) return '입고/출고';
+  if (/시리얼/.test(s)) return '시리얼공유';
+  if (/신규|설치|커넥트|토스/.test(s)) return '네이버/토스 설치';
+  return 'AS/교체';
+}
+
 function parseSharedRouteText(raw: string): ParsedRoute | null {
   const text = raw.trim();
   if (!text) return null;
@@ -178,7 +208,7 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
   const [equipments, setEquipments] = useState<EquipmentItem[]>([]);
 
   const [addMode, setAddMode] = useState<'work' | 'event'>('work');
-  const [showFieldReport, setShowFieldReport] = useState(false);
+  const [fieldReportInit, setFieldReportInit] = useState<{ companyId?: string; companyName?: string; taskKind?: FieldTaskKind; note?: string } | null>(null);
 
   // 일정 입력
   const [eventTitle, setEventTitle] = useState('');
@@ -778,6 +808,24 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
     setSelected(today);
   };
 
+  const openFieldReportForStore = (storeName: string, explicitCompanyId?: string | null, workTypeHint?: string, noteHint?: string) => {
+    let cid = explicitCompanyId || '';
+    if (!cid && storeName) {
+      const norm = storeName.replace(/\s+/g, '').toLowerCase();
+      const matched = companies.find((c) => {
+        const cn = c.name.replace(/\s+/g, '').toLowerCase();
+        return cn === norm || cn.includes(norm) || norm.includes(cn);
+      });
+      if (matched) cid = matched.id;
+    }
+    setFieldReportInit({
+      companyId: cid,
+      companyName: storeName,
+      taskKind: inferTaskKind(workTypeHint, noteHint),
+      note: noteHint || ''
+    });
+  };
+
   const slotLabel = (s?: AlertSlot) => (s === 'pm' ? '오후' : s === 'both' ? '오전·오후' : '오전');
 
   return (
@@ -894,7 +942,7 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
             )}
             <button
               type="button"
-              onClick={() => setShowFieldReport(true)}
+              onClick={() => setFieldReportInit({})}
               style={{ fontSize: 11, padding: '3px 9px', borderRadius: 999, background: '#fef08a', color: '#713f12', border: '1px solid #facc15', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 3 }}
             >
               <ClipboardList size={11} /> 현장보고
@@ -1216,23 +1264,50 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                     <div style={{ marginLeft: 20 }}>
                       <EquipmentPreviewBar text={`${ev.title}\n${ev.memo || ''}`} equipments={equipments} onUpdated={loadEquipments} />
                     </div>
-                    {(memoBody || mapLink) && (
-                      <div style={{ marginLeft: 20, marginTop: 4, padding: '6px 8px', borderRadius: 7, background: '#f9fafb', fontSize: 11, color: '#374151', whiteSpace: 'pre-wrap', lineHeight: 1.45, wordBreak: 'break-word' }}>
-                        {memoBody}
-                        {mapLink && (
-                          <div style={{ marginTop: memoBody ? 5 : 0 }}>
-                            <a
-                              href={mapLink}
-                              target="_blank"
-                              rel="noreferrer"
-                              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 700, color: 'var(--accent)', background: 'var(--accent-soft)', padding: '3px 8px', borderRadius: 6, textDecoration: 'none' }}
-                            >
-                              <ExternalLink size={11} /> 지도에서 경로 열기
-                            </a>
-                          </div>
-                        )}
-                      </div>
-                    )}
+                    {(memoBody || mapLink) && (() => {
+                      const stops = parseMemoStops(memoBody);
+                      const nonStopLines = stops.length > 0
+                        ? memoBody.split(/\r?\n/).filter((l) => !/^\d+\./.test(l.trim())).join('\n').trim()
+                        : memoBody;
+                      return (
+                        <div style={{ marginLeft: 20, marginTop: 4, padding: '6px 8px', borderRadius: 7, background: '#f9fafb', fontSize: 11, color: '#374151', whiteSpace: 'pre-wrap', lineHeight: 1.45, wordBreak: 'break-word', display: 'flex', flexDirection: 'column', gap: 5 }}>
+                          {nonStopLines && <div>{nonStopLines}</div>}
+                          {stops.length > 0 && (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                              {stops.map((st) => (
+                                <div key={`${ev.id}-st-${st.order}`} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, padding: '4px 6px', borderRadius: 6, background: '#fff', border: '1px solid #e5e7eb' }}>
+                                  <div style={{ minWidth: 0, flex: 1 }}>
+                                    <span style={{ fontWeight: 800, color: 'var(--accent)', marginRight: 4 }}>{st.order}.</span>
+                                    {st.workType && <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 4px', borderRadius: 4, background: '#f3f4f6', color: '#374151', marginRight: 4 }}>{st.workType}</span>}
+                                    <strong>{st.name}</strong>
+                                    {st.note && <span style={{ color: '#6b7280', marginLeft: 4 }}>· {st.note}</span>}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => openFieldReportForStore(st.name, null, st.workType, st.note)}
+                                    style={{ flexShrink: 0, fontSize: 10, padding: '3px 7px', borderRadius: 999, background: '#fef08a', color: '#713f12', border: '1px solid #facc15', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                                  >
+                                    <ClipboardList size={10} /> 현장보고
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          {mapLink && (
+                            <div>
+                              <a
+                                href={mapLink}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 700, color: 'var(--accent)', background: 'var(--accent-soft)', padding: '3px 8px', borderRadius: 6, textDecoration: 'none' }}
+                              >
+                                <ExternalLink size={11} /> 지도에서 경로 열기
+                              </a>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </>
                 )}
               </div>
@@ -1295,7 +1370,17 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                           )}
                           <span>{rec.summary || '(기록)'}</span>
                         </div>
-                        <div style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
+                        <div style={{ display: 'flex', gap: 2, flexShrink: 0, alignItems: 'center' }}>
+                          {rec.companies?.name && (
+                            <button
+                              type="button"
+                              title="이 업체 현장보고 바로 열기"
+                              onClick={() => openFieldReportForStore(rec.companies!.name, rec.company_id, rec.work_type, '')}
+                              style={{ fontSize: 10, padding: '2px 6px', borderRadius: 999, background: '#fef08a', color: '#713f12', border: '1px solid #facc15', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 2 }}
+                            >
+                              <ClipboardList size={10} /> 보고
+                            </button>
+                          )}
                           <button
                             className="btn-ghost"
                             onClick={() => {
@@ -1349,14 +1434,18 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
         </div>
       </div>
 
-      {showFieldReport && (
+      {fieldReportInit && (
         <FieldReportModal
           defaultDate={selected}
+          initialCompanyId={fieldReportInit.companyId || ''}
+          initialCompanyName={fieldReportInit.companyName || ''}
+          initialTaskKind={fieldReportInit.taskKind || 'AS/교체'}
+          initialNote={fieldReportInit.note || ''}
           onSaved={() => {
             loadMonth();
             setKakaoChecks(loadKakaoChecksMap());
           }}
-          onClose={() => setShowFieldReport(false)}
+          onClose={() => setFieldReportInit(null)}
         />
       )}
     </div>

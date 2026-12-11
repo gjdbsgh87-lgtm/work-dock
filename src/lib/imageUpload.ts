@@ -16,10 +16,10 @@ function drawCornerWatermark(ctx: CanvasRenderingContext2D, w: number, h: number
   const text = (wm.text || '').trim();
   if (!text) return;
 
-  const fontSize = Math.max(15, Math.round(Math.min(w, h) * 0.036));
+  const fontSize = Math.max(14, Math.round(Math.min(w, h) * 0.035));
   const padX = Math.round(fontSize * 0.65);
   const padY = Math.round(fontSize * 0.42);
-  const margin = Math.max(12, Math.round(Math.min(w, h) * 0.025));
+  const margin = Math.max(10, Math.round(Math.min(w, h) * 0.024));
 
   ctx.save();
   ctx.font = `700 ${fontSize}px 'Malgun Gothic', 'Pretendard', sans-serif`;
@@ -61,10 +61,11 @@ function drawCornerWatermark(ctx: CanvasRenderingContext2D, w: number, h: number
 
 async function compressImage(
   file: File,
-  maxDim = 1280,
-  quality = 0.75,
+  maxDim = 1024,
+  quality = 0.62,
   watermark?: WatermarkOptions,
-  forceJpeg = false
+  forceJpeg = false,
+  targetMaxBytes = 120 * 1024
 ): Promise<{ blob: Blob; ext: string; mime: string }> {
   const bitmap = await createImageBitmap(file);
   const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
@@ -82,18 +83,30 @@ async function compressImage(
     drawCornerWatermark(ctx, w, h, watermark);
   }
 
-  const tryEncode = (mime: string) =>
-    new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), mime, quality));
+  const tryEncode = (mime: string, q: number) =>
+    new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), mime, q));
+
+  const encodeWithTarget = async (mime: string, ext: string) => {
+    let q = quality;
+    let blob = await tryEncode(mime, q);
+    if (!blob || blob.type !== mime) return null;
+    // 용량이 목표치 초과 시 가독성을 해치지 않는 선(최소 0.42)까지 추가 압축
+    while (blob.size > targetMaxBytes && q > 0.44) {
+      q = Math.max(0.42, Number((q - 0.1).toFixed(2)));
+      const smaller = await tryEncode(mime, q);
+      if (smaller && smaller.type === mime) blob = smaller;
+      else break;
+    }
+    return { blob, ext, mime };
+  };
 
   if (!forceJpeg) {
-    const webp = await tryEncode('image/webp');
-    if (webp && webp.type === 'image/webp') {
-      return { blob: webp, ext: 'webp', mime: 'image/webp' };
-    }
+    const webp = await encodeWithTarget('image/webp', 'webp');
+    if (webp) return webp;
   }
-  const jpg = await tryEncode('image/jpeg');
+  const jpg = await encodeWithTarget('image/jpeg', 'jpg');
   if (!jpg) throw new Error('이미지 압축 실패');
-  return { blob: jpg, ext: 'jpg', mime: 'image/jpeg' };
+  return jpg;
 }
 
 export async function createWatermarkedFile(
@@ -101,7 +114,8 @@ export async function createWatermarkedFile(
   watermark?: WatermarkOptions,
   filePrefix = 'sidenote'
 ): Promise<File> {
-  const { blob, ext, mime } = await compressImage(file, 1440, 0.82, watermark, true);
+  // 카톡 공유용: 선명하면서도 모바일 데이터 절약 (1200px, ~150KB 이하)
+  const { blob, ext, mime } = await compressImage(file, 1200, 0.72, watermark, true, 160 * 1024);
   const safeName = filePrefix.replace(/[^0-9A-Za-z가-힣_-]+/g, '_').slice(0, 32) || 'photo';
   return new File([blob], `${safeName}_${Date.now()}.${ext}`, { type: mime });
 }
@@ -114,7 +128,8 @@ export async function uploadCompressedPhoto(
 ): Promise<PhotoItem> {
   const { data: userData } = await supabase.auth.getUser();
   const uid = userData.user?.id || 'anon';
-  const { blob, ext, mime } = await compressImage(file, 1280, 0.72, watermark, false);
+  // 서버 저장용 초절약 압축: 1024px WebP 우선, 110KB 이하 목표 (무료 1GB로 약 9,000~12,000장 저장 가능)
+  const { blob, ext, mime } = await compressImage(file, 1024, 0.62, watermark, false, 110 * 1024);
   const path = `${uid}/${folder}/${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${ext}`;
 
   const { error } = await supabase.storage.from('sidenote-photos').upload(path, blob, {
