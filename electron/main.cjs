@@ -136,7 +136,7 @@ function getBackupDir() {
   return path.join(app.getPath('documents'), 'SideNote-Backups');
 }
 
-function saveDailyBackup(payload, retentionDays) {
+function saveDailyBackup(payload, _retentionDays) {
   const dir = getBackupDir();
   fs.mkdirSync(dir, { recursive: true });
   const today = new Date();
@@ -144,26 +144,11 @@ function saveDailyBackup(payload, retentionDays) {
   const filePath = path.join(dir, `sidenote-backup-${stamp}.json`);
   fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), 'utf8');
 
-  const keepDays = Math.max(1, Number(retentionDays) || 30);
-  const cutoff = Date.now() - keepDays * 24 * 60 * 60 * 1000;
+  // 자동 삭제 안 함 — 모든 로컬 백업 파일을 영구 보관합니다.
   const files = fs
     .readdirSync(dir)
-    .filter((f) => f.startsWith('sidenote-backup-') && f.endsWith('.json'))
-    .sort();
-
-  let deleted = 0;
-  for (const f of files) {
-    const full = path.join(dir, f);
-    try {
-      const m = f.match(/sidenote-backup-(\d{4}-\d{2}-\d{2})\.json/);
-      const fileTime = m ? new Date(`${m[1]}T00:00:00`).getTime() : fs.statSync(full).mtimeMs;
-      if (fileTime < cutoff && full !== filePath) {
-        fs.unlinkSync(full);
-        deleted++;
-      }
-    } catch {}
-  }
-  return { filePath, dir, deleted, totalFiles: files.length - deleted };
+    .filter((f) => f.startsWith('sidenote-backup-') && f.endsWith('.json'));
+  return { filePath, dir, deleted: 0, totalFiles: files.length };
 }
 
 function toggleExpandState(force) {

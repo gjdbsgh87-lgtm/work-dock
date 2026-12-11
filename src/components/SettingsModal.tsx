@@ -95,7 +95,7 @@ export function SettingsModal({
                 <button
                   type="button"
                   className="btn-ghost"
-                  onClick={async () => { setPushMsg("\uBC1C\uC1A1 \uC911..."); setPushMsg(await sendTestWebPush()); }}
+                  onClick={async () => setPushMsg(await sendTestWebPush())}
                   style={{ border: '1px solid var(--accent-border)', background: '#fff', color: 'var(--accent)', fontWeight: 600 }}
                 >
                   테스트 발송
@@ -135,13 +135,9 @@ export function SettingsModal({
           {isDesktop && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               <label style={{ fontSize: 12, fontWeight: 700 }}>로컬 백업 보관</label>
-              <select value={prefs.backupRetentionDays} onChange={(e) => onChange({ ...prefs, backupRetentionDays: Number(e.target.value) })} style={{ fontSize: 12, padding: '6px 8px' }}>
-                <option value={7}>7일 (자동 정리)</option>
-                <option value={14}>14일 (자동 정리)</option>
-                <option value={30}>30일 (자동 정리)</option>
-                <option value={60}>60일 (자동 정리)</option>
-                <option value={90}>90일 (자동 정리)</option>
-              </select>
+              <div style={{ fontSize: 12, padding: '6px 8px', borderRadius: 6, background: '#ecfdf5', color: '#047857', border: '1px solid #a7f3d0', fontWeight: 600 }}>
+                영구 보관 (자동 삭제 안 함)
+              </div>
             </div>
           )}
         </div>

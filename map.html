@@ -1059,7 +1059,6 @@
       </select>
       <button id="resetRegionFilterBtn">지역 초기화</button>
       <button id="addFilteredToSelectedBtn" title="현재 필터된 업체를 방문 리스트에 일괄 추가">+ 필터 결과 일괄담기</button>
-      <button id="syncHaramCoordsBtn" title="haram-store-dashboard.vercel.app 원본 좌표를 불러와 SideNote DB까지 일괄 덮어쓰기" style="background:rgba(16,185,129,0.22); border-color:#10b981; color:#6ee7b7; font-weight:700;">🔄 기존지도 좌표 동기화</button>
     </div>
   </header>
 
@@ -1795,8 +1794,9 @@
         console.log('SideNote DB 로드 생략:', e.message);
       }
 
-      // haram-store-dashboard.vercel.app 원본 좌표를 최우선 적용 (기존 지도와 100% 동일 좌표 유지)
-      await applyHaramDashboardCoords(false);
+      // haram-store-dashboard.vercel.app 원본 좌표를 최우선 적용 (로그인 시 1회 자동 DB 덮어쓰기)
+      const needDbOverwrite = localStorage.getItem('sidenote_haram_coords_synced_v561') !== '1';
+      await applyHaramDashboardCoords(needDbOverwrite);
 
       renderOriginUI();
       renderOriginMarker();
@@ -2770,7 +2770,8 @@
               )
             );
           }
-          showToast(`✅ 기존 지도(haram-store-dashboard) 좌표 ${dbUpdates.length}곳 DB 영구 반영 완료!`);
+          localStorage.setItem('sidenote_haram_coords_synced_v561', '1');
+          showToast(`✅ 기존 지도 좌표 ${dbUpdates.length}곳 DB 자동 반영 완료!`);
         }
       } else if (updated > 0 && !saveToSupabase) {
         console.log(`haram-store-dashboard 원본 좌표 ${updated}곳 자동 적용`);
@@ -3966,15 +3967,28 @@
       // v1 객체 포맷 복원 (Supabase 단축링크 & 기존 링크 호환)
       if (!Array.isArray(data.s) || data.s.length === 0) return false;
 
+      const existingIds = new Set(allMerchants.map(m => m.id));
       if (Array.isArray(data.rm) && data.rm.length > 0) {
-        upsertMerchants(data.rm);
-        updateCountBadges();
-        rebuildRegionDropdowns();
+        const missingRm = data.rm.filter((item, i) => {
+          const norm = normalizeMerchant(item, i);
+          return norm && !existingIds.has(norm.id);
+        });
+        if (missingRm.length > 0) {
+          upsertMerchants(missingRm);
+          updateCountBadges();
+          rebuildRegionDropdowns();
+        }
       }
       if (Array.isArray(data.cm) && data.cm.length > 0) {
-        upsertMerchants(data.cm);
-        updateCountBadges();
-        rebuildRegionDropdowns();
+        const missingCm = data.cm.filter((item, i) => {
+          const norm = normalizeMerchant(item, i);
+          return norm && !existingIds.has(norm.id);
+        });
+        if (missingCm.length > 0) {
+          upsertMerchants(missingCm);
+          updateCountBadges();
+          rebuildRegionDropdowns();
+        }
       }
 
       if (data.o && data.o.la != null && data.o.ln != null) {
