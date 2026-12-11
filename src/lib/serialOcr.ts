@@ -1,5 +1,5 @@
 export type OcrCandidate = {
-  kind: '시리얼(S/N)' | '제품번호' | '모델명' | '제조년월' | 'MAC주소' | '바코드' | '코드후보';
+  kind: '시리얼(S/N)' | '제품번호' | '모델명' | '바코드';
   value: string;
 };
 
@@ -35,12 +35,12 @@ async function detectBarcodes(file: File): Promise<OcrCandidate[]> {
     bitmap.close();
     for (const h of hits || []) {
       const val = String(h.rawValue || '').trim();
-      if (val.length >= 4) {
+      if (val.length >= 4 && !/^([0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}$/.test(val)) {
         out.push({ kind: '바코드', value: val });
       }
     }
   } catch {
-    // BarcodeDetector 미지원 브라우저(iOS Safari 등) 무시
+    // BarcodeDetector 미지원 브라우저 무시
   }
   return out;
 }
@@ -49,7 +49,7 @@ function preprocessForOcr(file: File): Promise<Blob> {
   return new Promise(async (resolve) => {
     try {
       const bitmap = await createImageBitmap(file);
-      const maxDim = 1600;
+      const maxDim = 1800;
       const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
       const w = Math.max(1, Math.round(bitmap.width * scale));
       const h = Math.max(1, Math.round(bitmap.height * scale));
@@ -57,7 +57,7 @@ function preprocessForOcr(file: File): Promise<Blob> {
       canvas.width = w;
       canvas.height = h;
       const ctx = canvas.getContext('2d')!;
-      ctx.filter = 'contrast(1.35) grayscale(1)';
+      ctx.filter = 'contrast(1.4) grayscale(1)';
       ctx.drawImage(bitmap, 0, 0, w, h);
       bitmap.close();
       canvas.toBlob((b) => resolve(b || file), 'image/png');
@@ -67,59 +67,62 @@ function preprocessForOcr(file: File): Promise<Blob> {
   });
 }
 
+function isMacOrDateOrPhone(v: string): boolean {
+  if (/^([0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}$/.test(v)) return true;
+  if (/^20[12]\d[.\-\/년]?\d{1,2}([.\-\/월]?\d{1,2})?$/.test(v)) return true;
+  if (/^(010|02|031|032|033|041|042|043|051|052|053|054|055|061|062|063|064|1544|1588|1670|1577|1644|1800)/.test(v)) return true;
+  return false;
+}
+
 function parseLabelText(rawText: string): OcrCandidate[] {
   const candidates: OcrCandidate[] = [];
-  const seen = new Set<string>();
+  const seenVal = new Set<string>();
   const push = (kind: OcrCandidate['kind'], val: string) => {
-    const clean = val.replace(/^[:\s\-–—]+|[:\s\-–—.,;]+$/g, '').trim();
+    const clean = val.replace(/^[:\s\-–—.]+|[:\s\-–—.,;]+$/g, '').trim().toUpperCase();
     if (!clean || clean.length < 4) return;
-    const key = `${kind}:${clean.toUpperCase()}`;
-    if (seen.has(key)) return;
-    seen.add(key);
+    if (isMacOrDateOrPhone(clean)) return;
+    if (seenVal.has(clean)) return;
+    seenVal.add(clean);
     candidates.push({ kind, value: clean });
   };
 
   const text = rawText.replace(/\r/g, '\n');
 
-  // 1) MAC 주소
-  for (const m of text.matchAll(/\b([0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}\b/g)) {
-    push('MAC주소', m[0].toUpperCase());
+  // 1) 제품번호 (한글 오인식 패턴까지 폭넓게 매칭: 제품번호/제폼번호/제품빈호/P/N/PART NO)
+  for (const m of text.matchAll(/(?:제\s*[품폼몸]\s*[번빈변]\s*[호흐]|P\s*\/?\s*N|PART\s*NO)\s*[:.#\-]?\s*([A-Z0-9][A-Z0-9\-]{4,24})/gi)) {
+    push('제품번호', m[1]);
   }
 
-  // 2) 시리얼(S/N, SRNO, 일련번호)
-  for (const m of text.matchAll(/(?:S\s*\/?\s*N|SR[_\s]?NO|SERIAL(?:\s*NO)?|일련번호)\s*[:.#\-]?\s*([A-Z0-9][A-Z0-9\-]{4,24})/gi)) {
-    push('시리얼(S/N)', m[1].toUpperCase());
+  // 2) 시리얼번호 (S/N, SRNO, SR_NO, SERIAL, 일련번호)
+  for (const m of text.matchAll(/(?:S\s*\/?\s*N|SR[_\s]?NO|SERIAL(?:\s*NO)?|일\s*련\s*[번빈변]\s*[호흐])\s*[:.#\-]?\s*([A-Z0-9][A-Z0-9\-]{4,24})/gi)) {
+    push('시리얼(S/N)', m[1]);
   }
 
-  // 3) 제품번호 (P/N, 제품번호)
-  for (const m of text.matchAll(/(?:제품번호|P\s*\/?\s*N|PART\s*NO)\s*[:.#\-]?\s*([A-Z0-9][A-Z0-9\-]{4,24})/gi)) {
-    push('제품번호', m[1].toUpperCase());
+  // 3) 모델명 (Model No, 모델명, 기기명 또는 흔한 단말기/포스 모델 패턴)
+  for (const m of text.matchAll(/(?:MODEL(?:\s*NO)?|모\s*델\s*명?)\s*[:.#\-]?\s*([A-Z0-9][A-Z0-9\-]{2,20})/gi)) {
+    push('모델명', m[1]);
+  }
+  for (const m of text.matchAll(/\b((?:NPM|KTC|KMT|KIS|KSP|NVCN|MPOS|TS|OK|ZED|HIT|APEXA|K|N|SMT|SMT\-T|JT|LC|SP|NC|TF)[A-Z0-9]*-[A-Z0-9\-]{2,14})\b/gi)) {
+    const v = m[1].toUpperCase();
+    // 긴 시리얼(예: TS201WA-KC60447, K300-B0L-070-05HL)은 시리얼로, 짧은 모델명(예: NPM-4000K, TS-201)은 모델명으로
+    if (v.length >= 13) push('시리얼(S/N)', v);
+    else push('모델명', v);
   }
 
-  // 4) 모델명 (Model No, 모델명, 기기명 등)
-  for (const m of text.matchAll(/(?:MODEL(?:\s*NO)?|모델명?)\s*[:.#\-]?\s*([A-Z0-9][A-Z0-9\-]{2,20})/gi)) {
-    push('모델명', m[1].toUpperCase());
+  // 4) 라벨 글자가 흐려도 제품번호/시리얼 특유의 영문+숫자 코드 자동 포착 (예: WA50100504, P826010400, TS201WA-KC60447)
+  for (const m of text.matchAll(/\b([A-Z]{1,3}\d{6,12})\b/g)) {
+    push('제품번호', m[1]);
   }
-
-  // 5) 제조년월 / 제조일자
-  for (const m of text.matchAll(/(?:제조[년연]월|제조일자|DATE|MFG)\s*[:.#\-]?\s*(20\d{2}\s*[.\-\/년]\s*\d{1,2}(?:\s*[.\-\/월]\s*\d{1,2})?)/gi)) {
-    push('제조년월', m[1].replace(/\s+/g, ''));
-  }
-  for (const m of text.matchAll(/\b(202[0-9]\s*[.\-\/년]\s*(?:0?[1-9]|1[0-2])(?:월)?)\b/g)) {
-    push('제조년월', m[1].replace(/\s+/g, ''));
-  }
-
-  // 6) POS/단말기 라벨에 자주 나오는 코드 패턴 (알파벳+숫자 조합 6~24자 또는 7~14자리 숫자)
-  for (const m of text.matchAll(/\b([A-Z]{1,6}[0-9]{2,}[A-Z0-9\-]{2,18})\b/g)) {
+  for (const m of text.matchAll(/\b([A-Z0-9]{2,8}-[A-Z0-9\-]{4,18})\b/g)) {
     const v = m[1];
-    if (/^(DC|AC|KC|CE|LAN|MAC|POS|TEL|FAX|HTTP)/i.test(v)) continue;
-    push('코드후보', v);
-  }
-  for (const m of text.matchAll(/\b(\d{7,14})\b/g)) {
-    const v = m[1];
-    // 전화번호 형태(010..., 1544..., 1670...) 제외
-    if (/^(010|02|031|032|1544|1588|1670|1577)/.test(v)) continue;
+    if (!/\d/.test(v)) continue;
+    if (/^(R-R|R-C|MSIP|KC-|DC-|AC-)/i.test(v)) continue;
     push('시리얼(S/N)', v);
+  }
+
+  // 5) 7~14자리 숫자 일련번호 (전화번호·날짜 제외)
+  for (const m of text.matchAll(/\b(\d{7,14})\b/g)) {
+    push('시리얼(S/N)', m[1]);
   }
 
   return candidates;

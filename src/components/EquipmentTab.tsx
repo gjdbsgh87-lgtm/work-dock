@@ -118,9 +118,13 @@ export function EquipmentTab() {
 
   const removeEquipment = async (id: string) => {
     if (!confirm('이 장비를 도감에서 삭제할까요?')) return;
-    await supabase.from('equipments').delete().eq('id', id);
+    setItems((prev) => prev.filter((item) => item.id !== id));
     if (editingId === id) setEditingId(null);
-    loadAll();
+    const { error } = await supabase.from('equipments').delete().eq('id', id);
+    if (error) {
+      alert(`장비 삭제 실패: ${error.message}`);
+    }
+    await loadAll();
   };
 
   const filtered = items.filter((eq) => {

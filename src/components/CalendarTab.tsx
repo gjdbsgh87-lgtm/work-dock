@@ -22,12 +22,12 @@ import {
 import { supabase } from '../lib/supabase';
 import { fetchAllRows } from '../lib/fetchAll';
 import { PhotoItem, uploadCompressedPhoto } from '../lib/imageUpload';
-import { getPendingQueue, loadReadCache, saveReadCache, safeInsert } from '../lib/offlineQueue';
+import { getPendingQueue, loadReadCache, removePendingOp, saveReadCache, safeInsert } from '../lib/offlineQueue';
 import { PhotoStrip } from './PhotoStrip';
 import { extractHaramMapUrl } from './MapRouteModal';
 import { EquipmentItem, fetchEquipmentsCached } from '../lib/equipmentMatch';
 import { EquipmentPreviewBar } from './EquipmentPreviewBar';
-import { FieldReportModal, FieldTaskKind, loadKakaoChecksMap, saveKakaoChecksForRecord } from './FieldReportModal';
+import { FieldReportModal, FieldTaskKind } from './FieldReportModal';
 
 type EventKind = '일반' | '기념일' | '중요';
 type RepeatRule = 'none' | 'weekly' | 'monthly' | 'yearly';
@@ -76,7 +76,6 @@ type ParsedRoute = {
 
 const WORK_TYPES: WorkType[] = ['방문', '전화', '원격', '기타'];
 const ALERT_DAY_OPTIONS = [7, 3, 1];
-const KAKAO_ROOMS = ['영업방', '입출고방', '시리얼방', '커넥트서류'] as const;
 
 function fmt(y: number, m: number, d: number) {
   return `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
@@ -111,15 +110,6 @@ function getWeekRange(baseDateStr: string) {
   return { start: f(mon), end: f(sun) };
 }
 
-function parseKakaoRoomsFromSummary(summary?: string): string[] {
-  if (!summary) return [];
-  const m = summary.match(/\[카톡공유:\s*([^\]]+)\]/);
-  if (!m) return [];
-  return m[1]
-    .split(/[·,]/)
-    .map((s) => s.trim())
-    .filter((s) => (KAKAO_ROOMS as readonly string[]).includes(s));
-}
 
 
 function parseMemoStops(memo?: string): ParsedRouteStop[] {
@@ -147,6 +137,7 @@ function inferTaskKind(workType?: string, note?: string): FieldTaskKind {
   const s = `${workType || ''} ${note || ''}`;
   if (/입고|출고/.test(s)) return '입고/출고';
   if (/시리얼/.test(s)) return '시리얼공유';
+  if (/폐업|회수|철거/.test(s)) return '폐업회수';
   if (/신규|설치|커넥트|토스/.test(s)) return '네이버/토스 설치';
   return 'AS/교체';
 }
@@ -247,9 +238,6 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
   const [editRecPhotos, setEditRecPhotos] = useState<PhotoItem[]>([]);
   const [uploadingEditPhoto, setUploadingEditPhoto] = useState(false);
   const editWorkFileRef = useRef<HTMLInputElement | null>(null);
-
-  // 카톡방 전송 완료 체크 상태
-  const [kakaoChecks, setKakaoChecks] = useState<Record<string, string[]>>(() => loadKakaoChecksMap());
 
   // 경로 텍스트 가져오기
   const [routeImportOpen, setRouteImportOpen] = useState(false);
@@ -486,7 +474,7 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
 
   const saveEditEvent = async (id: string) => {
     if (!editEvTitle.trim()) return;
-    await supabase
+    const { error } = await supabase
       .from('calendar_events')
       .update({
         event_date: editEvDate || selected,
@@ -496,16 +484,31 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
         remind_time: editEvRemind || ''
       })
       .eq('id', id);
+    if (error) {
+      alert(`일정 수정 실패: ${error.message}`);
+      return;
+    }
     setEditingEvId(null);
-    loadMonth();
+    await loadMonth();
   };
 
   const toggleEventDone = async (ev: CalEvent) => {
-    await supabase.from('calendar_events').update({ done: !ev.done }).eq('id', ev.id);
+    setAllEvents((prev) => prev.map((x) => (x.id === ev.id ? { ...x, done: !x.done } : x)));
+    if (ev.id.startsWith('pending_')) return;
+    const { error } = await supabase.from('calendar_events').update({ done: !ev.done }).eq('id', ev.id);
+    if (error) alert(`일정 상태 변경 실패: ${error.message}`);
+    await loadMonth();
   };
 
   const removeEvent = async (id: string) => {
-    await supabase.from('calendar_events').delete().eq('id', id);
+    setAllEvents((prev) => prev.filter((x) => x.id !== id));
+    if (id.startsWith('pending_')) {
+      removePendingOp(id);
+      return;
+    }
+    const { error } = await supabase.from('calendar_events').delete().eq('id', id);
+    if (error) alert(`일정 삭제 실패: ${error.message}`);
+    await loadMonth();
   };
 
   const addQuickCompany = async () => {
@@ -580,7 +583,7 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
   };
 
   const saveEditRecord = async (id: string) => {
-    await supabase
+    const { error } = await supabase
       .from('visit_logs')
       .update({
         work_type: editRecType,
@@ -589,26 +592,23 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
         photos: editRecPhotos
       })
       .eq('id', id);
+    if (error) {
+      alert(`업무기록 수정 실패: ${error.message}`);
+      return;
+    }
     setEditingRecId(null);
-    loadMonth();
+    await loadMonth();
   };
 
   const removeWorkRecord = async (id: string) => {
-    await supabase.from('visit_logs').delete().eq('id', id);
-  };
-
-  const getRecordKakaoRooms = (rec: WorkRecord): string[] => {
-    if (Object.prototype.hasOwnProperty.call(kakaoChecks, rec.id)) {
-      return kakaoChecks[rec.id] || [];
+    setRecords((prev) => prev.filter((x) => x.id !== id));
+    if (id.startsWith('pending_')) {
+      removePendingOp(id);
+      return;
     }
-    return parseKakaoRoomsFromSummary(rec.summary);
-  };
-
-  const toggleRecordKakaoRoom = (rec: WorkRecord, room: string) => {
-    const cur = getRecordKakaoRooms(rec);
-    const next = cur.includes(room) ? cur.filter((r) => r !== room) : [...cur, room];
-    saveKakaoChecksForRecord(rec.id, next);
-    setKakaoChecks((prev) => ({ ...prev, [rec.id]: next }));
+    const { error } = await supabase.from('visit_logs').delete().eq('id', id);
+    if (error) alert(`업무기록 삭제 실패: ${error.message}`);
+    await loadMonth();
   };
 
   const copyWeeklySummary = async () => {
@@ -715,7 +715,6 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
           구분: r.work_type || '방문',
           가맹점명: r.companies?.name || '일반 업무',
           업무내용: r.summary || '',
-          카톡공유방: getRecordKakaoRooms(r).join(', '),
           사진수: r.photos?.length || 0
         }));
 
@@ -1273,24 +1272,55 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                         <div style={{ marginLeft: 20, marginTop: 4, padding: '6px 8px', borderRadius: 7, background: '#f9fafb', fontSize: 11, color: '#374151', whiteSpace: 'pre-wrap', lineHeight: 1.45, wordBreak: 'break-word', display: 'flex', flexDirection: 'column', gap: 5 }}>
                           {nonStopLines && <div>{nonStopLines}</div>}
                           {stops.length > 0 && (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                              {stops.map((st) => (
-                                <div key={`${ev.id}-st-${st.order}`} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, padding: '4px 6px', borderRadius: 6, background: '#fff', border: '1px solid #e5e7eb' }}>
-                                  <div style={{ minWidth: 0, flex: 1 }}>
-                                    <span style={{ fontWeight: 800, color: 'var(--accent)', marginRight: 4 }}>{st.order}.</span>
-                                    {st.workType && <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 4px', borderRadius: 4, background: '#f3f4f6', color: '#374151', marginRight: 4 }}>{st.workType}</span>}
-                                    <strong>{st.name}</strong>
-                                    {st.note && <span style={{ color: '#6b7280', marginLeft: 4 }}>· {st.note}</span>}
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                              {stops.map((st) => {
+                                const normSt = st.name.replace(/\s+/g, '').toLowerCase();
+                                const matchedRecs = selectedRecords.filter((rec) => {
+                                  const rn = (rec.companies?.name || '').replace(/\s+/g, '').toLowerCase();
+                                  const sum = (rec.summary || '').replace(/\s+/g, '').toLowerCase();
+                                  return (rn && (rn === normSt || rn.includes(normSt) || normSt.includes(rn))) || (normSt.length >= 2 && sum.includes(normSt));
+                                });
+                                const isDone = matchedRecs.length > 0;
+                                return (
+                                  <div key={`${ev.id}-st-${st.order}`} style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '5px 7px', borderRadius: 7, background: isDone ? '#f0fdf4' : '#fff', border: `1px solid ${isDone ? '#86efac' : '#e5e7eb'}` }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                                      <div style={{ minWidth: 0, flex: 1 }}>
+                                        <span style={{ fontWeight: 800, color: isDone ? '#15803d' : 'var(--accent)', marginRight: 4 }}>{st.order}.</span>
+                                        {st.workType && <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 4px', borderRadius: 4, background: '#f3f4f6', color: '#374151', marginRight: 4 }}>{st.workType}</span>}
+                                        <strong>{st.name}</strong>
+                                        {isDone && (
+                                          <span style={{ marginLeft: 5, fontSize: 10, fontWeight: 800, padding: '1px 6px', borderRadius: 999, background: '#16a34a', color: '#fff' }}>
+                                            ✓ 완료 ({matchedRecs.length}건)
+                                          </span>
+                                        )}
+                                        {st.note && <span style={{ color: '#6b7280', marginLeft: 4 }}>· {st.note}</span>}
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() => openFieldReportForStore(st.name, null, st.workType, st.note)}
+                                        style={{ flexShrink: 0, fontSize: 10, padding: '3px 7px', borderRadius: 999, background: isDone ? '#dcfce7' : '#fef08a', color: isDone ? '#166534' : '#713f12', border: `1px solid ${isDone ? '#86efac' : '#facc15'}`, fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                                      >
+                                        <ClipboardList size={10} /> {isDone ? '+ 추가보고' : '현장보고'}
+                                      </button>
+                                    </div>
+                                    {matchedRecs.length > 0 && (
+                                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 2, paddingTop: 4, borderTop: '1px dashed #bbf7d0' }}>
+                                        {matchedRecs.map((mr) => (
+                                          <div key={mr.id} style={{ background: '#fff', border: '1px solid #dcfce7', borderRadius: 6, padding: '5px 7px', fontSize: 11 }}>
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 4 }}>
+                                              <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.4, color: '#1f2937', flex: 1 }}>{mr.summary}</div>
+                                              <button type="button" className="btn-ghost" title="이 보고 삭제" onClick={() => removeWorkRecord(mr.id)} style={{ padding: 2 }}>
+                                                <Trash2 size={11} />
+                                              </button>
+                                            </div>
+                                            <PhotoStrip photos={mr.photos} />
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
                                   </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => openFieldReportForStore(st.name, null, st.workType, st.note)}
-                                    style={{ flexShrink: 0, fontSize: 10, padding: '3px 7px', borderRadius: 999, background: '#fef08a', color: '#713f12', border: '1px solid #facc15', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 3 }}
-                                  >
-                                    <ClipboardList size={10} /> 현장보고
-                                  </button>
-                                </div>
-                              ))}
+                                );
+                              })}
                             </div>
                           )}
                           {mapLink && (
@@ -1319,9 +1349,7 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
         <div style={{ borderTop: '1px solid #e5e7eb', paddingTop: 8 }}>
           <div style={{ fontSize: 11, fontWeight: 700, color: '#6b7280', marginBottom: 4 }}>업무기록 ({selectedRecords.length})</div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {selectedRecords.map((rec) => {
-              const recRooms = getRecordKakaoRooms(rec);
-              return (
+            {selectedRecords.map((rec) => (
                 <div key={rec.id} style={{ padding: 8, borderRadius: 9, background: '#f9fafb', border: '1px solid #f3f4f6' }}>
                   {editingRecId === rec.id ? (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
@@ -1398,37 +1426,10 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                       </div>
                       <EquipmentPreviewBar text={rec.summary || ''} equipments={equipments} onUpdated={loadEquipments} />
                       <PhotoStrip photos={rec.photos} />
-
-                      {/* 카톡방 전송 완료 미니 체크 */}
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', marginTop: 6, paddingTop: 5, borderTop: '1px dashed #e5e7eb' }}>
-                        <span style={{ fontSize: 10, color: '#9ca3af', fontWeight: 600 }}>카톡:</span>
-                        {KAKAO_ROOMS.map((room) => {
-                          const done = recRooms.includes(room);
-                          return (
-                            <button
-                              key={room}
-                              type="button"
-                              onClick={() => toggleRecordKakaoRoom(rec, room)}
-                              style={{
-                                fontSize: 10,
-                                padding: '2px 6px',
-                                borderRadius: 999,
-                                fontWeight: 700,
-                                background: done ? '#fef08a' : '#f3f4f6',
-                                color: done ? '#713f12' : '#6b7280',
-                                border: `1px solid ${done ? '#facc15' : '#e5e7eb'}`
-                              }}
-                            >
-                              {done ? '✓ ' : ''}{room}
-                            </button>
-                          );
-                        })}
-                      </div>
                     </>
                   )}
                 </div>
-              );
-            })}
+            ))}
             {selectedRecords.length === 0 && <div style={{ fontSize: 12, color: '#9ca3af' }}>등록된 업무기록 없음</div>}
           </div>
         </div>
@@ -1441,9 +1442,8 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
           initialCompanyName={fieldReportInit.companyName || ''}
           initialTaskKind={fieldReportInit.taskKind || 'AS/교체'}
           initialNote={fieldReportInit.note || ''}
-          onSaved={() => {
-            loadMonth();
-            setKakaoChecks(loadKakaoChecksMap());
+          onSaved={async () => {
+            await loadMonth();
           }}
           onClose={() => setFieldReportInit(null)}
         />

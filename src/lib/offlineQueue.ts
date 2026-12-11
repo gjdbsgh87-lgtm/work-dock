@@ -28,7 +28,6 @@ export async function initOfflineQueue(): Promise<PendingOp[]> {
   if (api?.readOffline) {
     const disk = (await api.readOffline('queue')) as PendingOp[] | null;
     if (Array.isArray(disk)) {
-      // Merge by id so file:// and https:// origins share one queue seamlessly
       const map = new Map<string, PendingOp>();
       for (const item of [...disk, ...local]) map.set(item.id, item);
       memoryQueue = Array.from(map.values());
@@ -54,6 +53,12 @@ function persistQueue(items: PendingOp[]) {
     api.writeOffline('queue', items).catch(() => {});
   }
   window.dispatchEvent(new Event(EVENT_NAME));
+}
+
+export function removePendingOp(pendingId: string) {
+  const rawId = pendingId.startsWith('pending_') ? pendingId.slice(8) : pendingId;
+  const next = getPendingQueue().filter((op) => op.id !== rawId);
+  persistQueue(next);
 }
 
 export function onQueueChange(cb: (items: PendingOp[]) => void) {
@@ -90,13 +95,8 @@ export async function safeInsert(
   table: PendingOp['table'],
   payload: Record<string, unknown>,
   summary: string
-): Promise<{ ok: boolean; queued: boolean }> {
-  try {
-    if (!navigator.onLine) throw new Error('offline');
-    const { error } = await supabase.from(table).insert(payload);
-    if (error) throw error;
-    return { ok: true, queued: false };
-  } catch {
+): Promise<{ ok: boolean; queued: boolean; errorMsg?: string }> {
+  if (!navigator.onLine) {
     const next: PendingOp = {
       id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       table,
@@ -106,6 +106,24 @@ export async function safeInsert(
     };
     persistQueue([...getPendingQueue(), next]);
     return { ok: false, queued: true };
+  }
+
+  try {
+    const { error } = await supabase.from(table).insert(payload);
+    if (error) {
+      return { ok: false, queued: false, errorMsg: error.message };
+    }
+    return { ok: true, queued: false };
+  } catch (err: any) {
+    const next: PendingOp = {
+      id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      table,
+      payload,
+      createdAt: new Date().toISOString(),
+      summary
+    };
+    persistQueue([...getPendingQueue(), next]);
+    return { ok: false, queued: true, errorMsg: err?.message };
   }
 }
 

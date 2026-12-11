@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Camera, Check, Copy, Pencil, Pin, Trash2, X } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { PhotoItem, uploadCompressedPhoto } from '../lib/imageUpload';
-import { loadReadCache, safeInsert, saveReadCache } from '../lib/offlineQueue';
+import { loadReadCache, removePendingOp, safeInsert, saveReadCache } from '../lib/offlineQueue';
 import { EquipmentItem, fetchEquipmentsCached } from '../lib/equipmentMatch';
 import { EquipmentPreviewBar } from './EquipmentPreviewBar';
 import { PhotoStrip } from './PhotoStrip';
@@ -60,7 +60,7 @@ export function MemoTab() {
     loadMemos();
     loadEquipments();
     const channel = supabase
-      .channel('realtime-memos-v60')
+      .channel('realtime-memos-v62')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'memos' }, loadMemos)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'equipments' }, loadEquipments)
       .subscribe();
@@ -93,26 +93,34 @@ export function MemoTab() {
 
   const addMemo = async () => {
     if (!draft.trim() && draftPhotos.length === 0) return;
-    await safeInsert(
+    const res = await safeInsert(
       'memos',
       { content: draft.trim() || '(사진 메모)', photos: draftPhotos },
       `메모: ${draft.trim().slice(0, 20)}`
     );
+    if (!res.ok && !res.queued) {
+      alert(`메모 저장 실패: ${res.errorMsg || ''}`);
+      return;
+    }
     setDraft('');
     setDraftPhotos([]);
-    loadMemos();
+    await loadMemos();
   };
 
   const saveEdit = async (id: string) => {
     if (!editDraft.trim() && editPhotos.length === 0) return;
-    await supabase
+    const { error } = await supabase
       .from('memos')
       .update({ content: editDraft.trim() || '(사진 메모)', photos: editPhotos, updated_at: new Date().toISOString() })
       .eq('id', id);
+    if (error) {
+      alert(`메모 수정 실패: ${error.message}`);
+      return;
+    }
     setEditingId(null);
     setEditDraft('');
     setEditPhotos([]);
-    loadMemos();
+    await loadMemos();
   };
 
   const copyMemo = async (m: Memo) => {
@@ -122,11 +130,23 @@ export function MemoTab() {
   };
 
   const togglePin = async (m: Memo) => {
-    await supabase.from('memos').update({ pinned: !m.pinned }).eq('id', m.id);
+    setMemos((prev) => prev.map((x) => (x.id === m.id ? { ...x, pinned: !x.pinned } : x)));
+    const { error } = await supabase.from('memos').update({ pinned: !m.pinned }).eq('id', m.id);
+    if (error) alert(`고정 변경 실패: ${error.message}`);
+    await loadMemos();
   };
 
   const removeMemo = async (id: string) => {
-    await supabase.from('memos').delete().eq('id', id);
+    setMemos((prev) => prev.filter((x) => x.id !== id));
+    if (id.startsWith('pending_')) {
+      removePendingOp(id);
+      return;
+    }
+    const { error } = await supabase.from('memos').delete().eq('id', id);
+    if (error) {
+      alert(`메모 삭제 실패: ${error.message}`);
+    }
+    await loadMemos();
   };
 
   const filtered = memos.filter((m) => m.content.toLowerCase().includes(search.trim().toLowerCase()));
@@ -159,60 +179,66 @@ export function MemoTab() {
 
         <PhotoStrip photos={draftPhotos} onRemove={(idx) => setDraftPhotos((prev) => prev.filter((_, i) => i !== idx))} />
 
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="메모 검색..." style={{ flex: 1, fontSize: 12, padding: '6px 8px' }} />
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <button
             type="button"
             className="btn-ghost"
             onClick={() => fileRef.current?.click()}
             disabled={uploading}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 3, border: '1px solid #d1d5db' }}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid #d1d5db' }}
           >
-            <Camera size={14} /> {uploading ? '압축중' : '사진'}
+            <Camera size={13} /> {uploading ? '압축중...' : '사진 첨부'}
           </button>
           <input ref={fileRef} type="file" accept="image/*" multiple onChange={(e) => handlePhotoPick(e, false)} style={{ display: 'none' }} />
-          <button className="btn-primary" onClick={addMemo}>저장</button>
+          <input ref={editFileRef} type="file" accept="image/*" multiple onChange={(e) => handlePhotoPick(e, true)} style={{ display: 'none' }} />
+          <button className="btn-primary" onClick={addMemo}>메모 저장</button>
         </div>
       </div>
 
-      <input ref={editFileRef} type="file" accept="image/*" multiple onChange={(e) => handlePhotoPick(e, true)} style={{ display: 'none' }} />
+      <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="메모 검색..." />
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         {filtered.map((m) => (
-          <div key={m.id} className="card" style={{ borderColor: m.pinned ? 'var(--accent-border)' : '#e5e7eb' }}>
+          <div key={m.id} className="card" style={{ borderColor: m.pinned ? 'var(--accent)' : '#e5e7eb' }}>
             {editingId === m.id ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <textarea rows={4} value={editDraft} onChange={(e) => setEditDraft(e.target.value)} />
                 <PhotoStrip photos={editPhotos} onRemove={(idx) => setEditPhotos((prev) => prev.filter((_, i) => i !== idx))} />
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
-                  <button type="button" className="btn-ghost" onClick={() => editFileRef.current?.click()} disabled={uploading} style={{ border: '1px solid #d1d5db', fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                    <Camera size={12} /> {uploading ? '압축중' : '사진 추가'}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() => editFileRef.current?.click()}
+                    disabled={uploading}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid #d1d5db', fontSize: 11 }}
+                  >
+                    <Camera size={12} /> {uploading ? '압축중...' : '사진 추가'}
                   </button>
-                  <div style={{ display: 'flex', gap: 4 }}>
-                    <button className="btn-ghost" onClick={() => setEditingId(null)}><X size={14} /></button>
-                    <button className="btn-primary" onClick={() => saveEdit(m.id)} style={{ padding: '4px 10px' }}><Check size={14} /></button>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button type="button" className="btn-ghost" onClick={() => setEditingId(null)}><X size={14} /></button>
+                    <button type="button" className="btn-primary" onClick={() => saveEdit(m.id)}><Check size={14} /></button>
                   </div>
                 </div>
               </div>
             ) : (
               <>
-                <div style={{ whiteSpace: 'pre-wrap', fontSize: 13, lineHeight: 1.5 }}>{m.content}</div>
+                <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.5, wordBreak: 'break-word' }}>{m.content}</div>
                 <EquipmentPreviewBar text={m.content} equipments={equipments} onUpdated={loadEquipments} />
                 <PhotoStrip photos={m.photos} />
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8, fontSize: 11, color: '#9ca3af' }}>
-                  <span>{new Date(m.updated_at).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 }}>
+                  <span style={{ fontSize: 11, color: '#9ca3af' }}>{new Date(m.updated_at).toLocaleString('ko-KR')}</span>
                   <div style={{ display: 'flex', gap: 2 }}>
-                    <button className="btn-ghost" onClick={() => copyMemo(m)} title="내용 복사">
-                      {copiedId === m.id ? <Check size={14} color="#10b981" /> : <Copy size={14} />}
+                    <button type="button" className="btn-ghost" onClick={() => copyMemo(m)} title="내용 복사">
+                      {copiedId === m.id ? <Check size={13} color="#059669" /> : <Copy size={13} />}
                     </button>
-                    <button className="btn-ghost" onClick={() => togglePin(m)} title="상단 고정">
-                      <Pin size={14} color={m.pinned ? 'var(--accent)' : '#9ca3af'} />
+                    <button type="button" className="btn-ghost" onClick={() => togglePin(m)} title="상단 고정">
+                      <Pin size={13} color={m.pinned ? 'var(--accent)' : '#6b7280'} />
                     </button>
-                    <button className="btn-ghost" onClick={() => { setEditingId(m.id); setEditDraft(m.content); setEditPhotos(m.photos || []); }} title="수정">
-                      <Pencil size={14} />
+                    <button type="button" className="btn-ghost" onClick={() => { setEditingId(m.id); setEditDraft(m.content); setEditPhotos(m.photos || []); }} title="수정">
+                      <Pencil size={13} />
                     </button>
-                    <button className="btn-ghost" onClick={() => removeMemo(m.id)} title="삭제">
-                      <Trash2 size={14} />
+                    <button type="button" className="btn-ghost" onClick={() => removeMemo(m.id)} title="삭제">
+                      <Trash2 size={13} />
                     </button>
                   </div>
                 </div>
@@ -220,6 +246,7 @@ export function MemoTab() {
             )}
           </div>
         ))}
+        {filtered.length === 0 && <div style={{ textAlign: 'center', color: '#9ca3af', padding: 24 }}>메모가 없습니다.</div>}
       </div>
     </div>
   );

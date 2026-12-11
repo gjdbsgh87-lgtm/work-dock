@@ -535,9 +535,12 @@ export function CompanyTab(_props: { onOpenDay?: (date: string) => void; staleDa
   };
 
   const removeCompany = async (id: string) => {
-    await supabase.from('companies').delete().eq('id', id);
+    if (!confirm('이 가맹점을 삭제할까요?')) return;
+    setCompanies((prev) => prev.filter((c) => c.id !== id));
     if (selectedId === id) setSelectedId(null);
-    loadAll();
+    const { error } = await supabase.from('companies').delete().eq('id', id);
+    if (error) alert(`가맹점 삭제 실패: ${error.message}`);
+    await loadAll();
   };
 
   const coordCount = companies.filter((c) => c.lat != null && c.lng != null).length;
