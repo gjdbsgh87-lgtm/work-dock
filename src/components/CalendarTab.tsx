@@ -1,0 +1,1100 @@
+import { useEffect, useRef, useState } from 'react';
+import { Bell, Building2, Camera, Check, CheckSquare, ChevronLeft, ChevronRight, Copy, ExternalLink, MapPin, Pencil, Plus, Repeat, Square, Trash2, X } from 'lucide-react';
+import { supabase } from '../lib/supabase';
+import { PhotoItem, uploadCompressedPhoto } from '../lib/imageUpload';
+import { getPendingQueue, loadReadCache, saveReadCache, safeInsert } from '../lib/offlineQueue';
+import { PhotoStrip } from './PhotoStrip';
+import { extractHaramMapUrl } from './MapRouteModal';
+import { EquipmentItem, fetchEquipmentsCached } from '../lib/equipmentMatch';
+import { EquipmentPreviewBar } from './EquipmentPreviewBar';
+
+type EventKind = '일반' | '기념일' | '중요';
+type RepeatRule = 'none' | 'weekly' | 'monthly' | 'yearly';
+type AlertSlot = 'am' | 'pm' | 'both';
+type WorkType = '방문' | '전화' | '원격' | '기타';
+
+type CalEvent = {
+  id: string;
+  event_date: string;
+  title: string;
+  memo?: string;
+  done?: boolean;
+  remind_time?: string;
+  event_kind?: EventKind;
+  repeat_rule?: RepeatRule;
+  alert_days?: number[];
+  alert_slot?: AlertSlot;
+};
+
+type WorkRecord = {
+  id: string;
+  visit_date: string;
+  company_id: string | null;
+  work_type?: WorkType;
+  summary: string;
+  photos?: PhotoItem[];
+  companies?: { name: string } | null;
+};
+
+type Company = { id: string; name: string };
+type CachedDailyWeather = { date: string; code: number; tMin: number; tMax: number; windMax: number; precipProb: number };
+
+type ParsedRouteStop = {
+  order: number;
+  workType: string;
+  name: string;
+  note: string;
+};
+
+type ParsedRoute = {
+  title: string;
+  routeMemo: string;
+  stops: ParsedRouteStop[];
+  url: string | null;
+};
+
+const WORK_TYPES: WorkType[] = ['방문', '전화', '원격', '기타'];
+const ALERT_DAY_OPTIONS = [7, 3, 1];
+
+function fmt(y: number, m: number, d: number) {
+  return `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+function todayStr() {
+  const n = new Date();
+  return fmt(n.getFullYear(), n.getMonth(), n.getDate());
+}
+
+function matchesDate(ev: CalEvent, dateStr: string): boolean {
+  if (ev.event_date === dateStr) return true;
+  const rule = ev.repeat_rule || 'none';
+  if (rule === 'none' || dateStr < ev.event_date) return false;
+  const orig = new Date(`${ev.event_date}T00:00:00`);
+  const target = new Date(`${dateStr}T00:00:00`);
+  if (rule === 'weekly') return orig.getDay() === target.getDay();
+  if (rule === 'monthly') return orig.getDate() === target.getDate();
+  if (rule === 'yearly') return orig.getMonth() === target.getMonth() && orig.getDate() === target.getDate();
+  return false;
+}
+
+function getWeekRange(baseDateStr: string) {
+  const d = new Date(`${baseDateStr}T00:00:00`);
+  const day = d.getDay();
+  const diffToMon = day === 0 ? -6 : 1 - day;
+  const mon = new Date(d);
+  mon.setDate(d.getDate() + diffToMon);
+  const sun = new Date(mon);
+  sun.setDate(mon.getDate() + 6);
+  const f = (x: Date) => fmt(x.getFullYear(), x.getMonth(), x.getDate());
+  return { start: f(mon), end: f(sun) };
+}
+
+function parseSharedRouteText(raw: string): ParsedRoute | null {
+  const text = raw.trim();
+  if (!text) return null;
+  const url = extractHaramMapUrl(text);
+  const hasHeader = text.includes('[방문 경로]') || text.includes('[최적 경로');
+  const hasArrow = /1\.\s*(\[[^\]]+\])?.+→/.test(text);
+  if (!hasHeader && !hasArrow && !url) return null;
+
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  let title = '';
+  let routeMemo = '';
+  const stops: ParsedRouteStop[] = [];
+
+  for (const line of lines) {
+    if (line.includes('[방문 경로]') || line.includes('[최적 경로')) {
+      title = line.replace(/^🗺️\s*/, '').trim();
+    } else if (line.startsWith('📝 메모:') || line.startsWith('메모:')) {
+      routeMemo = line.replace(/^📝\s*메모:\s*|^메모:\s*/, '').trim();
+    } else if (/^1\./.test(line) && line.includes('→')) {
+      const parts = line.split('→').map((p) => p.trim()).filter(Boolean);
+      parts.forEach((p, idx) => {
+        const m = p.match(/^(\d+)\.\s*(?:\[([^\]]+)\])?\s*([^(]+?)(?:\((.+)\))?$/);
+        if (m) {
+          stops.push({
+            order: Number(m[1]) || idx + 1,
+            workType: (m[2] || '').trim(),
+            name: (m[3] || '').trim(),
+            note: (m[4] || '').trim()
+          });
+        } else {
+          stops.push({ order: idx + 1, workType: '', name: p.replace(/^\d+\.\s*/, ''), note: '' });
+        }
+      });
+    }
+  }
+
+  if (!title) {
+    title = stops.length > 0
+      ? `[방문 경로] ${stops[0].name}${stops.length > 1 ? ` 외 ${stops.length - 1}곳` : ''}`
+      : '[방문 경로] 지도 공유 경로';
+  }
+
+  return { title, routeMemo, stops, url };
+}
+
+export function CalendarTab({ initialDate }: { initialDate?: string }) {
+  const now = new Date();
+  const [year, setYear] = useState(now.getFullYear());
+  const [month, setMonth] = useState(now.getMonth());
+  const [selected, setSelected] = useState(initialDate || todayStr());
+
+  const [allEvents, setAllEvents] = useState<CalEvent[]>([]);
+  const [records, setRecords] = useState<WorkRecord[]>([]);
+  const [companies, setCompanies] = useState<Company[]>([]);
+  const [equipments, setEquipments] = useState<EquipmentItem[]>([]);
+
+  const [addMode, setAddMode] = useState<'work' | 'event'>('work');
+
+  // 일정 입력
+  const [eventTitle, setEventTitle] = useState('');
+  const [eventMemo, setEventMemo] = useState('');
+  const [eventKind, setEventKind] = useState<EventKind>('일반');
+
+  // 일정 수정 (제목·조치내역/메모·날짜·구분·알림시간)
+  const [editingEvId, setEditingEvId] = useState<string | null>(null);
+  const [editEvDate, setEditEvDate] = useState('');
+  const [editEvTitle, setEditEvTitle] = useState('');
+  const [editEvMemo, setEditEvMemo] = useState('');
+  const [editEvKind, setEditEvKind] = useState<EventKind>('일반');
+  const [editEvRemind, setEditEvRemind] = useState('');
+  const [repeatRule, setRepeatRule] = useState<RepeatRule>('none');
+  const [eventRemind, setEventRemind] = useState('');
+  const [alertDays, setAlertDays] = useState<number[]>([1]);
+  const [alertSlot, setAlertSlot] = useState<AlertSlot>('am');
+
+  // 업무기록 입력
+  const [workType, setWorkType] = useState<WorkType>('방문');
+  const [companyId, setCompanyId] = useState('');
+  const [workSummary, setWorkSummary] = useState('');
+  const [workPhotos, setWorkPhotos] = useState<PhotoItem[]>([]);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [showQuickCompany, setShowQuickCompany] = useState(false);
+  const [quickCompanyName, setQuickCompanyName] = useState('');
+  const workFileRef = useRef<HTMLInputElement | null>(null);
+
+  // 업무기록 수정
+  const [editingRecId, setEditingRecId] = useState<string | null>(null);
+  const [editRecType, setEditRecType] = useState<WorkType>('방문');
+  const [editRecCompanyId, setEditRecCompanyId] = useState('');
+  const [editRecSummary, setEditRecSummary] = useState('');
+
+  // 경로 텍스트 가져오기 모달/패널 (기본값: 일정 1건으로 등록)
+  const [routeImportOpen, setRouteImportOpen] = useState(false);
+  const [routeRawText, setRouteRawText] = useState('');
+  const [routeImportMode, setRouteImportMode] = useState<'single' | 'split'>('single');
+  const [routeImportMsg, setRouteImportMsg] = useState('');
+
+  const [copiedWeekly, setCopiedWeekly] = useState(false);
+
+  useEffect(() => {
+    if (initialDate) {
+      setSelected(initialDate);
+      const d = new Date(`${initialDate}T00:00:00`);
+      if (!isNaN(d.getTime())) {
+        setYear(d.getFullYear());
+        setMonth(d.getMonth());
+      }
+    }
+  }, [initialDate]);
+
+  const loadCompanies = async () => {
+    try {
+      if (!navigator.onLine) throw new Error('offline');
+      const { data } = await supabase.from('companies').select('id, name').order('name');
+      if (data) {
+        saveReadCache('companies_lite', data);
+        setCompanies(data);
+      }
+    } catch {
+      setCompanies(await loadReadCache<Company[]>('companies_lite', []));
+    }
+  };
+
+  const loadMonth = async () => {
+    const start = fmt(year, month, 1);
+    const lastDay = new Date(year, month + 1, 0).getDate();
+    const end = fmt(year, month, lastDay);
+    const pendingEvs: CalEvent[] = getPendingQueue()
+      .filter((op) => op.table === 'calendar_events')
+      .map((op) => ({
+        id: `pending_${op.id}`,
+        event_date: String(op.payload.event_date || ''),
+        title: `[대기] ${String(op.payload.title || '')}`,
+        memo: String(op.payload.memo || ''),
+        done: false,
+        event_kind: (op.payload.event_kind as EventKind) || '일반',
+        repeat_rule: (op.payload.repeat_rule as RepeatRule) || 'none',
+        alert_days: (op.payload.alert_days as number[]) || [],
+        alert_slot: (op.payload.alert_slot as AlertSlot) || 'am'
+      }));
+    const pendingRecs: WorkRecord[] = getPendingQueue()
+      .filter((op) => op.table === 'visit_logs')
+      .map((op) => ({
+        id: `pending_${op.id}`,
+        visit_date: String(op.payload.visit_date || ''),
+        company_id: (op.payload.company_id as string) || null,
+        work_type: (op.payload.work_type as WorkType) || '방문',
+        summary: `[대기] ${String(op.payload.summary || '')}`
+      }));
+
+    try {
+      if (!navigator.onLine) throw new Error('offline');
+      const [evRes, recRes] = await Promise.all([
+        supabase
+          .from('calendar_events')
+          .select('id, event_date, title, memo, done, remind_time, event_kind, repeat_rule, alert_days, alert_slot')
+          .order('created_at'),
+        supabase
+          .from('visit_logs')
+          .select('id, visit_date, company_id, work_type, summary, photos, companies(name)')
+          .gte('visit_date', start)
+          .lte('visit_date', end)
+          .order('created_at', { ascending: false })
+      ]);
+      if (evRes.data) {
+        saveReadCache('events', evRes.data);
+        setAllEvents([...(evRes.data as CalEvent[]), ...pendingEvs]);
+      }
+      if (recRes.data) {
+        saveReadCache(`records_${year}_${month}`, recRes.data);
+        setRecords([...pendingRecs, ...(recRes.data as unknown as WorkRecord[])]);
+      }
+    } catch {
+      const cachedEv = await loadReadCache<CalEvent[]>('events', []);
+      const cachedRec = await loadReadCache<WorkRecord[]>(`records_${year}_${month}`, []);
+      setAllEvents([...cachedEv, ...pendingEvs]);
+      setRecords([...pendingRecs, ...cachedRec]);
+    }
+  };
+
+  const loadEquipments = async () => {
+    setEquipments(await fetchEquipmentsCached());
+  };
+
+  useEffect(() => {
+    loadCompanies();
+    loadEquipments();
+  }, []);
+
+  useEffect(() => {
+    loadMonth();
+    const channel = supabase
+      .channel(`realtime-cal-v50-${year}-${month}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'calendar_events' }, loadMonth)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'visit_logs' }, loadMonth)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'companies' }, loadCompanies)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'equipments' }, loadEquipments)
+      .subscribe();
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [year, month]);
+
+  const parsedRoute = parseSharedRouteText(routeRawText);
+
+  const openRouteImporter = async () => {
+    setRouteImportOpen((v) => !v);
+    setRouteImportMsg('');
+    if (!routeImportOpen && navigator.clipboard?.readText) {
+      try {
+        const clip = await navigator.clipboard.readText();
+        if (parseSharedRouteText(clip)) setRouteRawText(clip);
+      } catch {
+        // ignore permission error
+      }
+    }
+  };
+
+  const handleImportRoute = async () => {
+    if (!parsedRoute) return;
+    if (routeImportMode === 'single') {
+      const lines: string[] = [];
+      if (parsedRoute.routeMemo) lines.push(`📝 ${parsedRoute.routeMemo}`);
+      parsedRoute.stops.forEach((s) => {
+        const wt = s.workType ? `[${s.workType}] ` : '';
+        const note = s.note ? ` - ${s.note}` : '';
+        lines.push(`${s.order}. ${wt}${s.name}${note}`);
+      });
+      if (parsedRoute.url) lines.push(`🗺️ ${parsedRoute.url}`);
+
+      await safeInsert(
+        'calendar_events',
+        {
+          event_date: selected,
+          title: parsedRoute.title,
+          memo: lines.join('\n'),
+          event_kind: '중요',
+          repeat_rule: 'none',
+          remind_time: '',
+          alert_days: [],
+          alert_slot: 'am',
+          done: false
+        },
+        `방문경로 일정(${selected}): ${parsedRoute.title}`
+      );
+      setRouteImportMsg('일정 1건으로 깔끔하게 등록했습니다!');
+    } else {
+      const list = parsedRoute.stops.length > 0
+        ? parsedRoute.stops
+        : [{ order: 1, workType: '', name: parsedRoute.title, note: parsedRoute.routeMemo }];
+
+      for (const s of list) {
+        const normName = s.name.replace(/\s+/g, '').toLowerCase();
+        const matched = companies.find((c) => {
+          const cn = c.name.replace(/\s+/g, '').toLowerCase();
+          return cn === normName || cn.includes(normName) || normName.includes(cn);
+        });
+        const wt = s.workType ? `[${s.workType}] ` : '';
+        const summary = `${s.order}번 방문 · ${wt}${matched ? '' : s.name + ' '}${s.note || '현장 방문'}`.trim();
+        await safeInsert(
+          'visit_logs',
+          {
+            visit_date: selected,
+            company_id: matched?.id || null,
+            work_type: '방문',
+            summary,
+            photos: []
+          },
+          `방문기록(${selected}): ${s.name}`
+        );
+      }
+      setRouteImportMsg(`업체별 업무기록 ${list.length}건으로 등록했습니다!`);
+    }
+
+    setRouteRawText('');
+    await loadMonth();
+    setTimeout(() => {
+      setRouteImportOpen(false);
+      setRouteImportMsg('');
+    }, 1200);
+  };
+
+  const toggleAlertDay = (d: number) => {
+    setAlertDays((prev) => (prev.includes(d) ? prev.filter((x) => x !== d) : [...prev, d].sort((a, b) => b - a)));
+  };
+
+  const addEvent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!eventTitle.trim()) return;
+    if (parseSharedRouteText(eventTitle)) {
+      setRouteRawText(eventTitle);
+      setEventTitle('');
+      setRouteImportOpen(true);
+      return;
+    }
+    await safeInsert(
+      'calendar_events',
+      {
+        event_date: selected,
+        title: eventTitle.trim(),
+        memo: eventMemo.trim(),
+        event_kind: eventKind,
+        repeat_rule: eventKind === '기념일' && repeatRule === 'none' ? 'yearly' : repeatRule,
+        remind_time: eventRemind || '',
+        alert_days: alertDays,
+        alert_slot: alertSlot,
+        done: false
+      },
+      `일정(${selected}): ${eventTitle.trim()}`
+    );
+    setEventTitle('');
+    setEventMemo('');
+    setEventRemind('');
+    loadMonth();
+  };
+
+  const startEditEvent = (ev: CalEvent) => {
+    setEditingEvId(ev.id);
+    setEditEvDate(ev.event_date || selected);
+    setEditEvTitle(ev.title || '');
+    setEditEvMemo(ev.memo || '');
+    setEditEvKind(ev.event_kind || '일반');
+    setEditEvRemind(ev.remind_time || '');
+  };
+
+  const saveEditEvent = async (id: string) => {
+    if (!editEvTitle.trim()) return;
+    await supabase
+      .from('calendar_events')
+      .update({
+        event_date: editEvDate || selected,
+        title: editEvTitle.trim(),
+        memo: editEvMemo.trim(),
+        event_kind: editEvKind,
+        remind_time: editEvRemind || ''
+      })
+      .eq('id', id);
+    setEditingEvId(null);
+    loadMonth();
+  };
+
+  const toggleEventDone = async (ev: CalEvent) => {
+    await supabase.from('calendar_events').update({ done: !ev.done }).eq('id', ev.id);
+  };
+
+  const removeEvent = async (id: string) => {
+    await supabase.from('calendar_events').delete().eq('id', id);
+  };
+
+  const addQuickCompany = async () => {
+    if (!quickCompanyName.trim()) return;
+    const { data } = await supabase.from('companies').insert({ name: quickCompanyName.trim() }).select('id, name').single();
+    if (data) {
+      setQuickCompanyName('');
+      setShowQuickCompany(false);
+      setCompanyId(data.id);
+      loadCompanies();
+    }
+  };
+
+  const handleWorkPhotoPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+    setUploadingPhoto(true);
+    try {
+      const uploaded: PhotoItem[] = [];
+      for (const f of files) uploaded.push(await uploadCompressedPhoto(f, 'work'));
+      setWorkPhotos((prev) => [...prev, ...uploaded]);
+    } catch {
+      alert('사진 업로드 실패. 네트워크를 확인해 주세요.');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const addWorkRecord = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!workSummary.trim() && !companyId && workPhotos.length === 0) return;
+    if (!companyId && parseSharedRouteText(workSummary)) {
+      setRouteRawText(workSummary);
+      setWorkSummary('');
+      setRouteImportOpen(true);
+      return;
+    }
+    await safeInsert(
+      'visit_logs',
+      {
+        visit_date: selected,
+        company_id: companyId || null,
+        work_type: workType,
+        summary: workSummary.trim(),
+        photos: workPhotos
+      },
+      `업무기록(${selected}): ${workSummary.trim().slice(0, 20)}`
+    );
+    setWorkSummary('');
+    setCompanyId('');
+    setWorkPhotos([]);
+    loadMonth();
+  };
+
+  const saveEditRecord = async (id: string) => {
+    await supabase
+      .from('visit_logs')
+      .update({ work_type: editRecType, company_id: editRecCompanyId || null, summary: editRecSummary.trim() })
+      .eq('id', id);
+    setEditingRecId(null);
+  };
+
+  const removeWorkRecord = async (id: string) => {
+    await supabase.from('visit_logs').delete().eq('id', id);
+  };
+
+  const copyWeeklySummary = async () => {
+    const { start, end } = getWeekRange(selected);
+    const [evRes, recRes] = await Promise.all([
+      supabase
+        .from('calendar_events')
+        .select('id, event_date, title, memo, done, event_kind, remind_time, repeat_rule')
+        .order('event_date')
+        .order('created_at'),
+      supabase
+        .from('visit_logs')
+        .select('id, visit_date, work_type, summary, companies(name)')
+        .gte('visit_date', start)
+        .lte('visit_date', end)
+        .order('visit_date')
+        .order('created_at')
+    ]);
+
+    const dayNames = ['일', '월', '화', '수', '목', '금', '토'];
+    const weekDates: string[] = [];
+    const cur = new Date(`${start}T00:00:00`);
+    for (let i = 0; i < 7; i++) {
+      weekDates.push(fmt(cur.getFullYear(), cur.getMonth(), cur.getDate()));
+      cur.setDate(cur.getDate() + 1);
+    }
+
+    const fetchedEvents = (evRes.data || []) as CalEvent[];
+    const fetchedRecs = (recRes.data || []) as any[];
+
+    const lines: string[] = [`[주간 업무 보고] ${start} (월) ~ ${end} (일)`, ''];
+    let totalEv = 0;
+    let doneEv = 0;
+    let totalRec = 0;
+
+    for (const ds of weekDates) {
+      const dow = dayNames[new Date(`${ds}T00:00:00`).getDay()];
+      const dayEvs = fetchedEvents.filter((ev) => matchesDate(ev, ds));
+      const dayRecs = fetchedRecs.filter((r) => r.visit_date === ds);
+      if (dayEvs.length === 0 && dayRecs.length === 0) continue;
+
+      lines.push(`■ ${ds} (${dow})`);
+
+      if (dayRecs.length > 0) {
+        lines.push('  [업무 기록]');
+        for (const r of dayRecs) {
+          totalRec++;
+          const wt = r.work_type ? `[${r.work_type}] ` : '';
+          const comp = r.companies?.name ? `${r.companies.name}` : '일반 업무';
+          const summaryLines = String(r.summary || '(내용 없음)').split(/\r?\n/);
+          if (summaryLines.length === 1) {
+            lines.push(`  - ${wt}${comp}: ${summaryLines[0]}`);
+          } else {
+            lines.push(`  - ${wt}${comp}`);
+            for (const sl of summaryLines) {
+              if (sl.trim()) lines.push(`      ${sl}`);
+            }
+          }
+        }
+      }
+
+      if (dayEvs.length > 0) {
+        lines.push('  [일정 · 조치내역]');
+        for (const ev of dayEvs) {
+          totalEv++;
+          if (ev.done) doneEv++;
+          const status = ev.done ? '[완료]' : '[예정]';
+          const kind = ev.event_kind && ev.event_kind !== '일반' ? `[${ev.event_kind}] ` : '';
+          const timeStr = ev.remind_time ? ` (${ev.remind_time})` : '';
+          lines.push(`  - ${status} ${kind}${ev.title}${timeStr}`);
+          if (ev.memo && ev.memo.trim()) {
+            const memoLines = ev.memo.split(/\r?\n/);
+            for (const ml of memoLines) {
+              if (ml.trim()) lines.push(`      ${ml}`);
+            }
+          }
+        }
+      }
+
+      lines.push('');
+    }
+
+    if (totalEv === 0 && totalRec === 0) {
+      lines.push('등록된 주간 일정 및 업무 기록이 없습니다.');
+    } else {
+      lines.push(`총계: 업무기록 ${totalRec}건 / 일정 ${totalEv}건 (완료 ${doneEv}건)`);
+    }
+
+    await navigator.clipboard.writeText(lines.join('\n'));
+    setCopiedWeekly(true);
+    setTimeout(() => setCopiedWeekly(false), 2000);
+  };
+
+  const today = todayStr();
+  const upcomingBadges: { label: string; dday: number; date: string; kind: EventKind }[] = [];
+  for (let offset = 0; offset <= 7; offset++) {
+    const d = new Date(`${today}T00:00:00`);
+    d.setDate(d.getDate() + offset);
+    const ds = fmt(d.getFullYear(), d.getMonth(), d.getDate());
+    for (const ev of allEvents) {
+      if ((ev.event_kind === '기념일' || ev.event_kind === '중요') && matchesDate(ev, ds)) {
+        upcomingBadges.push({ label: ev.title, dday: offset, date: ds, kind: ev.event_kind });
+      }
+    }
+  }
+
+  const firstWeekday = new Date(year, month, 1).getDay();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const cells: (number | null)[] = [
+    ...Array(firstWeekday).fill(null),
+    ...Array.from({ length: daysInMonth }, (_, i) => i + 1)
+  ];
+
+  const recordDateSet = new Set(records.map((r) => r.visit_date));
+  const selectedEvents = allEvents.filter((ev) => matchesDate(ev, selected));
+  const selectedRecords = records.filter((r) => r.visit_date === selected);
+
+  let selectedForecast: CachedDailyWeather | undefined;
+  try {
+    const raw = localStorage.getItem('dock_weather_daily_cache');
+    if (raw) {
+      const list: CachedDailyWeather[] = JSON.parse(raw);
+      selectedForecast = list.find((d) => d.date === selected);
+    }
+  } catch {
+    // ignore
+  }
+
+  const prevMonth = () => {
+    if (month === 0) { setYear(year - 1); setMonth(11); } else setMonth(month - 1);
+  };
+  const nextMonth = () => {
+    if (month === 11) { setYear(year + 1); setMonth(0); } else setMonth(month + 1);
+  };
+  const goToday = () => {
+    const n = new Date();
+    setYear(n.getFullYear());
+    setMonth(n.getMonth());
+    setSelected(today);
+  };
+
+  const slotLabel = (s?: AlertSlot) => (s === 'pm' ? '오후' : s === 'both' ? '오전·오후' : '오전');
+
+  return (
+    <div className="panel">
+      {upcomingBadges.length > 0 && (
+        <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+          {upcomingBadges.slice(0, 4).map((b, i) => (
+            <button
+              key={`${b.date}-${i}`}
+              onClick={() => setSelected(b.date)}
+              style={{
+                fontSize: 11,
+                padding: '4px 9px',
+                borderRadius: 999,
+                background: b.kind === '기념일' ? '#fdf2f8' : '#fffbeb',
+                color: b.kind === '기념일' ? '#be185d' : '#b45309',
+                border: `1px solid ${b.kind === '기념일' ? '#fbcfe8' : '#fde68a'}`,
+                fontWeight: 600
+              }}
+            >
+              {b.kind === '기념일' ? '🎂' : '📌'} {b.dday === 0 ? 'D-Day' : `D-${b.dday}`} {b.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="card">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+            <button className="btn-ghost" onClick={prevMonth} style={{ padding: 4 }}><ChevronLeft size={16} /></button>
+            <strong style={{ fontSize: 14, minWidth: 88, textAlign: 'center' }}>{year}년 {month + 1}월</strong>
+            <button className="btn-ghost" onClick={nextMonth} style={{ padding: 4 }}><ChevronRight size={16} /></button>
+            <button className="btn-ghost" onClick={goToday} style={{ color: 'var(--accent)', fontWeight: 700, fontSize: 11 }}>오늘</button>
+          </div>
+          <button className="btn-primary" onClick={copyWeeklySummary} style={{ fontSize: 11, padding: '5px 8px', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            {copiedWeekly ? <Check size={12} /> : <Copy size={12} />}
+            {copiedWeekly ? '복사됨' : '주간요약'}
+          </button>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', textAlign: 'center', fontSize: 11, color: '#6b7280', marginBottom: 4 }}>
+          {['일', '월', '화', '수', '목', '금', '토'].map((w) => <div key={w}>{w}</div>)}
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 2 }}>
+          {cells.map((day, idx) => {
+            if (!day) return <div key={`empty-${idx}`} />;
+            const ds = fmt(year, month, day);
+            const isSel = ds === selected;
+            const isToday = ds === today;
+            const dayEvs = allEvents.filter((ev) => matchesDate(ev, ds));
+            const hasSpecial = dayEvs.some((ev) => ev.event_kind === '기념일' || ev.event_kind === '중요');
+            const hasEv = dayEvs.length > 0;
+            const hasRec = recordDateSet.has(ds);
+            return (
+              <button
+                key={ds}
+                onClick={() => setSelected(ds)}
+                style={{
+                  padding: '6px 0',
+                  borderRadius: 8,
+                  fontSize: 12,
+                  fontWeight: isToday || isSel ? 700 : 400,
+                  background: isSel ? 'var(--accent)' : isToday ? 'var(--accent-soft)' : 'transparent',
+                  color: isSel ? '#ffffff' : isToday ? 'var(--accent)' : '#111827',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: 2
+                }}
+              >
+                <span>{day}</span>
+                <span style={{ display: 'flex', gap: 2, height: 5 }}>
+                  {hasSpecial && <span style={{ width: 4, height: 4, borderRadius: '50%', background: isSel ? '#fbcfe8' : '#e11d48' }} />}
+                  {hasEv && !hasSpecial && <span style={{ width: 4, height: 4, borderRadius: '50%', background: isSel ? '#ffffff' : 'var(--accent)' }} />}
+                  {hasRec && <span style={{ width: 4, height: 4, borderRadius: '50%', background: isSel ? '#fde68a' : '#f59e0b' }} />}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', fontSize: 10, color: '#6b7280', marginTop: 6 }}>
+          <span style={{ color: '#e11d48' }}>● 기념/중요</span>
+          <span style={{ color: 'var(--accent)' }}>● 일정</span>
+          <span style={{ color: '#f59e0b' }}>● 업무기록</span>
+        </div>
+      </div>
+
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <strong style={{ fontSize: 13 }}>{selected} 기록</strong>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+            {selectedForecast && (
+              <span style={{ fontSize: 11, color: 'var(--accent)', background: 'var(--accent-soft)', padding: '2px 7px', borderRadius: 999 }}>
+                {selectedForecast.tMin}°/{selectedForecast.tMax}°
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={openRouteImporter}
+              style={{ fontSize: 11, padding: '3px 8px', borderRadius: 999, background: routeImportOpen ? 'var(--accent)' : 'var(--accent-soft)', color: routeImportOpen ? '#fff' : 'var(--accent)', border: '1px solid var(--accent-border)', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 3 }}
+            >
+              <MapPin size={11} /> 경로 붙여넣기
+            </button>
+          </div>
+        </div>
+
+        {routeImportOpen && (
+          <div style={{ padding: 9, borderRadius: 9, background: 'var(--accent-soft)', border: '1px solid var(--accent-border)', display: 'flex', flexDirection: 'column', gap: 7 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--accent)' }}>🗺️ 카톡/지도 공유 경로 자동 정리</span>
+              <button type="button" className="btn-ghost" onClick={() => setRouteImportOpen(false)} style={{ padding: 2 }}><X size={13} /></button>
+            </div>
+            <textarea
+              rows={3}
+              value={routeRawText}
+              onChange={(e) => setRouteRawText(e.target.value)}
+              placeholder="지도에서 복사한 경로 텍스트(🗺️ [방문 경로]...)를 붙여넣으세요"
+              style={{ fontSize: 11, background: '#fff' }}
+            />
+            {parsedRoute && (
+              <div style={{ background: '#fff', borderRadius: 7, padding: 8, fontSize: 11, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <strong style={{ color: '#111827' }}>{parsedRoute.title}</strong>
+                {parsedRoute.routeMemo && <div style={{ color: '#b45309' }}>📝 {parsedRoute.routeMemo}</div>}
+                {parsedRoute.stops.map((s) => (
+                  <div key={s.order} style={{ color: '#374151' }}>
+                    {s.order}. {s.workType ? `[${s.workType}] ` : ''}<strong>{s.name}</strong>{s.note ? ` · ${s.note}` : ''}
+                  </div>
+                ))}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4, marginTop: 4 }}>
+                  <button
+                    type="button"
+                    onClick={() => setRouteImportMode('single')}
+                    style={{ fontSize: 11, padding: '5px 6px', borderRadius: 6, fontWeight: 700, background: routeImportMode === 'single' ? 'var(--accent)' : '#f3f4f6', color: routeImportMode === 'single' ? '#fff' : '#374151' }}
+                  >
+                    일정 1건으로 등록 (기본)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRouteImportMode('split')}
+                    style={{ fontSize: 11, padding: '5px 6px', borderRadius: 6, fontWeight: 700, background: routeImportMode === 'split' ? 'var(--accent)' : '#f3f4f6', color: routeImportMode === 'split' ? '#fff' : '#374151' }}
+                  >
+                    업체별 기록 ({parsedRoute.stops.length || 1}건)
+                  </button>
+                </div>
+                <button type="button" className="btn-primary" onClick={handleImportRoute} style={{ marginTop: 3, padding: '6px 0', fontSize: 12 }}>
+                  {selected}에 등록하기
+                </button>
+              </div>
+            )}
+            {routeImportMsg && <div style={{ fontSize: 11, color: '#059669', fontWeight: 700 }}>{routeImportMsg}</div>}
+          </div>
+        )}
+
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4, background: '#f3f4f6', padding: 3, borderRadius: 9 }}>
+          <button type="button" onClick={() => setAddMode('work')} style={{ padding: '6px 0', borderRadius: 7, fontSize: 12, fontWeight: 700, background: addMode === 'work' ? '#ffffff' : 'transparent', color: addMode === 'work' ? 'var(--accent)' : '#4b5563' }}>
+            + 업무기록 추가
+          </button>
+          <button type="button" onClick={() => setAddMode('event')} style={{ padding: '6px 0', borderRadius: 7, fontSize: 12, fontWeight: 700, background: addMode === 'event' ? '#ffffff' : 'transparent', color: addMode === 'event' ? 'var(--accent)' : '#4b5563' }}>
+            + 일정 · 기념일
+          </button>
+        </div>
+
+        {addMode === 'work' ? (
+          <form onSubmit={addWorkRecord} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ display: 'flex', gap: 4 }}>
+              {WORK_TYPES.map((t) => (
+                <button key={t} type="button" onClick={() => setWorkType(t)} style={{ flex: 1, fontSize: 11, padding: '4px 0', borderRadius: 7, fontWeight: 600, background: workType === t ? 'var(--accent)' : '#f3f4f6', color: workType === t ? '#fff' : '#4b5563' }}>
+                  {t}
+                </button>
+              ))}
+            </div>
+
+            <div style={{ display: 'flex', gap: 5 }}>
+              <select value={companyId} onChange={(e) => setCompanyId(e.target.value)} style={{ flex: 1, fontSize: 12, padding: '6px 8px' }}>
+                <option value="">방문업체 선택 (선택 안 하면 일반 업무)</option>
+                {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+              <button type="button" className="btn-ghost" onClick={() => setShowQuickCompany((v) => !v)} style={{ color: 'var(--accent)', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                + 업체
+              </button>
+            </div>
+
+            {showQuickCompany && (
+              <div style={{ display: 'flex', gap: 5 }}>
+                <input value={quickCompanyName} onChange={(e) => setQuickCompanyName(e.target.value)} placeholder="새 업체 상호명..." style={{ flex: 1, fontSize: 12, padding: '5px 8px' }} />
+                <button type="button" className="btn-primary" onClick={addQuickCompany}>등록</button>
+              </div>
+            )}
+
+            <textarea
+              rows={2}
+              value={workSummary}
+              onChange={(e) => setWorkSummary(e.target.value)}
+              onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') addWorkRecord(e); }}
+              placeholder="작업내용 입력... (Ctrl+Enter 등록)"
+              style={{ fontSize: 12 }}
+            />
+
+            <PhotoStrip photos={workPhotos} onRemove={(idx) => setWorkPhotos((prev) => prev.filter((_, i) => i !== idx))} />
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <button type="button" className="btn-ghost" onClick={() => workFileRef.current?.click()} disabled={uploadingPhoto} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, border: '1px solid #d1d5db' }}>
+                <Camera size={13} /> {uploadingPhoto ? '압축중...' : '사진 첨부'}
+              </button>
+              <input ref={workFileRef} type="file" accept="image/*" multiple onChange={handleWorkPhotoPick} style={{ display: 'none' }} />
+              <button className="btn-primary" type="submit">업무기록 저장</button>
+            </div>
+          </form>
+        ) : (
+          <form onSubmit={addEvent} style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+            <div style={{ display: 'flex', gap: 4 }}>
+              {(['일반', '중요', '기념일'] as EventKind[]).map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => {
+                    setEventKind(k);
+                    if (k === '기념일') { setRepeatRule('yearly'); setAlertDays([7, 3, 1]); }
+                    else if (k === '중요') { setAlertDays([3, 1]); }
+                  }}
+                  style={{
+                    flex: 1,
+                    fontSize: 11,
+                    padding: '4px 0',
+                    borderRadius: 7,
+                    fontWeight: 600,
+                    background: eventKind === k ? (k === '기념일' ? '#e11d48' : k === '중요' ? '#d97706' : 'var(--accent)') : '#f3f4f6',
+                    color: eventKind === k ? '#fff' : '#4b5563'
+                  }}
+                >
+                  {k === '기념일' ? '🎂 기념일' : k === '중요' ? '📌 중요(설치 등)' : '일반 일정'}
+                </button>
+              ))}
+            </div>
+
+            <div style={{ display: 'flex', gap: 5 }}>
+              <input value={eventTitle} onChange={(e) => setEventTitle(e.target.value)} placeholder="일정 또는 기념일 제목..." style={{ flex: 1, fontSize: 12, minWidth: 0 }} />
+              <button className="btn-primary" type="submit" style={{ padding: '6px 10px' }}><Plus size={14} /></button>
+            </div>
+            <textarea
+              rows={2}
+              value={eventMemo}
+              onChange={(e) => setEventMemo(e.target.value)}
+              placeholder="상세 메모 / 조치내역 (선택)"
+              style={{ fontSize: 12 }}
+            />
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+              <select value={repeatRule} onChange={(e) => setRepeatRule(e.target.value as RepeatRule)} style={{ fontSize: 11, padding: '5px 7px' }}>
+                <option value="none">반복 안 함</option>
+                <option value="weekly">매주 반복</option>
+                <option value="monthly">매월 반복</option>
+                <option value="yearly">매년 반복</option>
+              </select>
+              <input type="time" value={eventRemind} onChange={(e) => setEventRemind(e.target.value)} title="당일 알림 시간" style={{ fontSize: 11, padding: '4px 6px' }} />
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap', padding: '6px 8px', background: '#f9fafb', borderRadius: 8 }}>
+              <div style={{ display: 'flex', gap: 4 }}>
+                {ALERT_DAY_OPTIONS.map((d) => {
+                  const on = alertDays.includes(d);
+                  return (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => toggleAlertDay(d)}
+                      style={{
+                        fontSize: 11,
+                        padding: '3px 7px',
+                        borderRadius: 999,
+                        fontWeight: 600,
+                        background: on ? 'var(--accent)' : '#e5e7eb',
+                        color: on ? '#fff' : '#4b5563'
+                      }}
+                    >
+                      {d}일 전
+                    </button>
+                  );
+                })}
+              </div>
+
+              <select value={alertSlot} onChange={(e) => setAlertSlot(e.target.value as AlertSlot)} style={{ fontSize: 11, padding: '3px 6px' }}>
+                <option value="am">오전 (10시)</option>
+                <option value="pm">오후 (4시)</option>
+                <option value="both">오전·오후</option>
+              </select>
+            </div>
+          </form>
+        )}
+
+        <div style={{ borderTop: '1px solid #e5e7eb', paddingTop: 8 }}>
+          <div style={{ fontSize: 11, fontWeight: 700, color: '#6b7280', marginBottom: 4 }}>일정 · 기념일 ({selectedEvents.length})</div>
+          {selectedEvents.map((ev) => {
+            const mapLink = ev.memo ? extractHaramMapUrl(ev.memo) : null;
+            const memoBody = ev.memo
+              ? ev.memo.split('\n').filter((line) => !line.includes('http://') && !line.includes('https://')).join('\n').trim()
+              : '';
+            return (
+              <div key={ev.id} style={{ padding: '6px 2px', borderTop: '1px solid #f3f4f6' }}>
+                {editingEvId === ev.id ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 8, borderRadius: 8, background: '#f9fafb', border: '1px solid var(--accent-border)' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
+                      {(['일반', '중요', '기념일'] as EventKind[]).map((k) => (
+                        <button
+                          key={k}
+                          type="button"
+                          onClick={() => setEditEvKind(k)}
+                          style={{
+                            fontSize: 11,
+                            padding: '4px 0',
+                            borderRadius: 6,
+                            fontWeight: 600,
+                            background: editEvKind === k ? (k === '기념일' ? '#e11d48' : k === '중요' ? '#d97706' : 'var(--accent)') : '#e5e7eb',
+                            color: editEvKind === k ? '#fff' : '#374151'
+                          }}
+                        >
+                          {k}
+                        </button>
+                      ))}
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+                      <input type="date" value={editEvDate} onChange={(e) => setEditEvDate(e.target.value)} style={{ fontSize: 11, padding: '4px 6px' }} />
+                      <input type="time" value={editEvRemind} onChange={(e) => setEditEvRemind(e.target.value)} title="당일 알림 시간" style={{ fontSize: 11, padding: '4px 6px' }} />
+                    </div>
+                    <input value={editEvTitle} onChange={(e) => setEditEvTitle(e.target.value)} placeholder="일정 제목" style={{ fontSize: 12, padding: '5px 8px', background: '#fff' }} />
+                    <textarea
+                      rows={5}
+                      value={editEvMemo}
+                      onChange={(e) => setEditEvMemo(e.target.value)}
+                      placeholder="조치내역, 방문 결과, 메모 등을 자유롭게 수정·추가하세요..."
+                      style={{ fontSize: 12, lineHeight: 1.45, background: '#fff' }}
+                    />
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 5 }}>
+                      <button type="button" className="btn-ghost" onClick={() => setEditingEvId(null)} style={{ fontSize: 11, padding: '4px 9px' }}>취소</button>
+                      <button type="button" className="btn-primary" onClick={() => saveEditEvent(ev.id)} style={{ fontSize: 11, padding: '4px 10px', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        <Check size={12} /> 수정 저장
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
+                      <button
+                        onClick={() => toggleEventDone(ev)}
+                        style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, textAlign: 'left', fontSize: 12, textDecoration: ev.done ? 'line-through' : 'none', color: ev.done ? '#9ca3af' : '#111827', flexWrap: 'wrap' }}
+                      >
+                        {ev.done ? <CheckSquare size={14} color="var(--accent)" /> : <Square size={14} color="#9ca3af" />}
+                        {ev.event_kind === '기념일' && <span style={{ fontSize: 11 }}>🎂</span>}
+                        {ev.event_kind === '중요' && <span style={{ fontSize: 11 }}>📌</span>}
+                        <span>{ev.title}</span>
+                        {ev.repeat_rule && ev.repeat_rule !== 'none' && (
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, fontSize: 10, color: '#6b7280' }}>
+                            <Repeat size={10} /> {ev.repeat_rule === 'weekly' ? '매주' : ev.repeat_rule === 'monthly' ? '매월' : '매년'}
+                          </span>
+                        )}
+                        {((ev.alert_days && ev.alert_days.length > 0) || ev.remind_time) && (
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, fontSize: 10, padding: '1px 5px', borderRadius: 999, background: 'var(--accent-soft)', color: 'var(--accent)' }}>
+                            <Bell size={10} />
+                            {[
+                              ev.alert_days && ev.alert_days.length > 0 ? `${ev.alert_days.join('·')}일전(${slotLabel(ev.alert_slot)})` : '',
+                              ev.remind_time || ''
+                            ].filter(Boolean).join(' / ')}
+                          </span>
+                        )}
+                      </button>
+                      <div style={{ display: 'flex', gap: 1, flexShrink: 0 }}>
+                        <button className="btn-ghost" title="일정·조치내역 수정" onClick={() => startEditEvent(ev)}><Pencil size={12} /></button>
+                        <button className="btn-ghost" title="삭제" onClick={() => removeEvent(ev.id)}><Trash2 size={13} /></button>
+                      </div>
+                    </div>
+                    <div style={{ marginLeft: 20 }}>
+                      <EquipmentPreviewBar text={`${ev.title}\n${ev.memo || ''}`} equipments={equipments} onUpdated={loadEquipments} />
+                    </div>
+                    {(memoBody || mapLink) && (
+                      <div style={{ marginLeft: 20, marginTop: 4, padding: '6px 8px', borderRadius: 7, background: '#f9fafb', fontSize: 11, color: '#374151', whiteSpace: 'pre-wrap', lineHeight: 1.45, wordBreak: 'break-word' }}>
+                        {memoBody}
+                        {mapLink && (
+                          <div style={{ marginTop: memoBody ? 5 : 0 }}>
+                            <a
+                              href={mapLink}
+                              target="_blank"
+                              rel="noreferrer"
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 700, color: 'var(--accent)', background: 'var(--accent-soft)', padding: '3px 8px', borderRadius: 6, textDecoration: 'none' }}
+                            >
+                              <ExternalLink size={11} /> 지도에서 경로 열기
+                            </a>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            );
+          })}
+          {selectedEvents.length === 0 && <div style={{ fontSize: 12, color: '#9ca3af' }}>등록된 일정 없음</div>}
+        </div>
+
+        <div style={{ borderTop: '1px solid #e5e7eb', paddingTop: 8 }}>
+          <div style={{ fontSize: 11, fontWeight: 700, color: '#6b7280', marginBottom: 4 }}>업무기록 ({selectedRecords.length})</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {selectedRecords.map((rec) => (
+              <div key={rec.id} style={{ padding: 8, borderRadius: 9, background: '#f9fafb', border: '1px solid #f3f4f6' }}>
+                {editingRecId === rec.id ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      {WORK_TYPES.map((t) => (
+                        <button key={t} type="button" onClick={() => setEditRecType(t)} style={{ flex: 1, fontSize: 11, padding: '3px 0', borderRadius: 6, background: editRecType === t ? 'var(--accent)' : '#e5e7eb', color: editRecType === t ? '#fff' : '#374151' }}>{t}</button>
+                      ))}
+                    </div>
+                    <select value={editRecCompanyId} onChange={(e) => setEditRecCompanyId(e.target.value)} style={{ fontSize: 12, padding: '5px 7px' }}>
+                      <option value="">방문업체 없음 (일반 업무)</option>
+                      {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    </select>
+                    <textarea rows={2} value={editRecSummary} onChange={(e) => setEditRecSummary(e.target.value)} style={{ fontSize: 12 }} />
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
+                      <button className="btn-ghost" onClick={() => setEditingRecId(null)}><X size={13} /></button>
+                      <button className="btn-primary" onClick={() => saveEditRecord(rec.id)} style={{ padding: '4px 10px' }}><Check size={13} /></button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                      <div style={{ fontSize: 12, lineHeight: 1.5, whiteSpace: 'pre-wrap' }}>
+                        <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 6, marginRight: 5, background: rec.work_type === '전화' ? '#ecfdf5' : rec.work_type === '원격' ? '#f5f3ff' : '#fef3c7', color: rec.work_type === '전화' ? '#047857' : rec.work_type === '원격' ? '#6d28d9' : '#b45309' }}>
+                          {rec.work_type || '방문'}
+                        </span>
+                        {rec.companies?.name && (
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 700, color: 'var(--accent)', background: 'var(--accent-soft)', padding: '1px 6px', borderRadius: 6, marginRight: 6, fontSize: 11 }}>
+                            <Building2 size={11} /> {rec.companies.name}
+                          </span>
+                        )}
+                        <span>{rec.summary || '(기록)'}</span>
+                      </div>
+                      <div style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
+                        <button className="btn-ghost" onClick={() => { setEditingRecId(rec.id); setEditRecType(rec.work_type || '방문'); setEditRecCompanyId(rec.company_id || ''); setEditRecSummary(rec.summary || ''); }}>
+                          <Pencil size={12} />
+                        </button>
+                        <button className="btn-ghost" onClick={() => removeWorkRecord(rec.id)}><Trash2 size={12} /></button>
+                      </div>
+                    </div>
+                    <EquipmentPreviewBar text={rec.summary || ''} equipments={equipments} onUpdated={loadEquipments} />
+                    <PhotoStrip photos={rec.photos} />
+                  </>
+                )}
+              </div>
+            ))}
+            {selectedRecords.length === 0 && <div style={{ fontSize: 12, color: '#9ca3af' }}>등록된 업무기록 없음</div>}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,4460 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SideNote · 하람 가맹점 지도</title>
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="하람 가맹점 방문 경로" />
+  <meta property="og:description" content="링크를 누르면 공유된 방문 순서와 최적 경로가 지도에 바로 열립니다." />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css" />
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --panel-light: #273549;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --primary: #3b82f6;
+      --office: #2563eb;
+      --danger: #ef4444;
+      --accent: #f59e0b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Malgun Gothic", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* Top Toolbar */
+    header {
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      padding: 8px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      z-index: 1000;
+    }
+    .header-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .brand {
+      font-weight: 700;
+      font-size: 15px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-right: 6px;
+      white-space: nowrap;
+    }
+    .badge-count {
+      background: var(--primary);
+      color: #fff;
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+    .badge-filtered {
+      background: #0ea5e9;
+      color: #fff;
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+    .btn-group {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    button, select, input {
+      font-family: inherit;
+      font-size: 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--panel-light);
+      color: var(--text);
+      padding: 5px 9px;
+      outline: none;
+    }
+    button {
+      cursor: pointer;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+    }
+    button:hover { background: #334155; }
+    button.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+      font-weight: 600;
+    }
+    button.btn-hide.active {
+      background: var(--danger);
+      border-color: var(--danger);
+    }
+    button.btn-office {
+      background: var(--office);
+      border-color: var(--office);
+      color: #fff;
+    }
+    button.btn-accent {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #111827;
+      font-weight: 700;
+    }
+    .region-filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding-top: 4px;
+      border-top: 1px solid rgba(51, 65, 85, 0.7);
+    }
+    .region-label {
+      font-size: 11px;
+      color: var(--muted);
+      font-weight: 700;
+      margin-right: 2px;
+    }
+    .region-select {
+      min-width: 110px;
+      max-width: 165px;
+    }
+    .spacer { flex: 1; }
+
+    /* Main Layout */
+    .main-container {
+      flex: 1;
+      display: flex;
+      position: relative;
+      overflow: hidden;
+    }
+
+    /* Sidebar */
+    aside {
+      width: 360px;
+      max-width: 90vw;
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+      z-index: 900;
+      transition: transform 0.2s ease, width 0.2s ease;
+    }
+    aside.collapsed {
+      width: 0;
+      border-right: none;
+      overflow: hidden;
+    }
+    .section {
+      padding: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .section-title {
+      font-size: 13px;
+      font-weight: 700;
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: #e2e8f0;
+    }
+    .row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      margin-bottom: 6px;
+    }
+    .row input[type="text"] { flex: 1; min-width: 0; }
+    .small-muted {
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.4;
+    }
+
+    /* Toggle Switch */
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--panel-light);
+      padding: 8px 10px;
+      border-radius: 8px;
+      margin-bottom: 8px;
+      border: 1px solid var(--border);
+    }
+    .toggle-row label {
+      font-size: 12px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+    input[type="checkbox"] {
+      width: 15px;
+      height: 15px;
+      accent-color: var(--primary);
+      cursor: pointer;
+    }
+
+    /* Search Dropdown & Selected List */
+    .search-results {
+      max-height: 170px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--bg);
+      margin-top: 4px;
+      display: none;
+    }
+    .search-results.open { display: block; }
+    .search-item {
+      padding: 7px 9px;
+      border-bottom: 1px solid #1e293b;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .search-item:last-child { border-bottom: none; }
+    .search-item:hover { background: #1e293b; }
+    .item-info { min-width: 0; flex: 1; }
+    .item-name {
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .item-addr {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .selected-list {
+      max-height: 190px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .selected-chip {
+      background: var(--panel-light);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 12px;
+    }
+    .selected-chip.is-fixed {
+      border-color: var(--accent);
+      background: #2b3447;
+    }
+    .chip-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .chip-controls {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .chip-controls-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .order-select, .work-type-select {
+      padding: 3px 5px;
+      font-size: 11px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 4px;
+    }
+    .order-select { min-width: 72px; }
+    .order-select.fixed {
+      border-color: var(--accent);
+      color: #fbbf24;
+      font-weight: 700;
+    }
+    .work-type-select { flex: 1; min-width: 82px; font-weight: 600; }
+    .work-type-select.wt-AS { border-color: #f97316; color: #fb923c; }
+    .work-type-select.wt-신규설치 { border-color: #3b82f6; color: #60a5fa; }
+    .work-type-select.wt-추가설치 { border-color: #10b981; color: #34d399; }
+    .work-type-select.wt-폐업회수 { border-color: #a855f7; color: #c084fc; }
+    .work-type-select.wt-기타 { border-color: #94a3b8; color: #cbd5e1; }
+
+    .work-badge {
+      display: inline-block;
+      font-size: 10px;
+      font-weight: 800;
+      padding: 1px 6px;
+      border-radius: 4px;
+      margin-right: 4px;
+      vertical-align: middle;
+      letter-spacing: -0.2px;
+    }
+    .wb-AS { background: #ea580c; color: #ffffff; }
+    .wb-신규설치 { background: #2563eb; color: #ffffff; }
+    .wb-추가설치 { background: #059669; color: #ffffff; }
+    .wb-폐업회수 { background: #7c3aed; color: #ffffff; }
+    .wb-기타 { background: #475569; color: #f8fafc; }
+
+    .time-note-input {
+      width: 100%;
+      min-width: 0;
+      min-height: 38px;
+      padding: 5px 7px;
+      font-size: 11px;
+      line-height: 1.4;
+      font-family: inherit;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: #fde68a;
+      border-radius: 4px;
+      resize: vertical;
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+    }
+    .time-note-input::placeholder { color: #64748b; }
+
+    .step-store-note {
+      margin-top: 4px;
+      padding: 5px 7px;
+      background: rgba(245, 158, 11, 0.14);
+      border-left: 3px solid #f59e0b;
+      border-radius: 4px;
+      color: #fde68a;
+      font-size: 11px;
+      line-height: 1.4;
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+    }
+
+    .popup-task-box {
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+      margin-top: 6px;
+      padding: 6px 8px;
+      background: #fffbeb;
+      border: 1px solid #fcd34d;
+      border-radius: 6px;
+      color: #78350f !important;
+      font-size: 11px;
+    }
+
+    .bulk-paste-box {
+      display: none;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px;
+      margin-bottom: 8px;
+    }
+    .bulk-paste-box.open { display: block; }
+    .bulk-paste-box textarea {
+      width: 100%;
+      height: 82px;
+      background: #0b1220;
+      color: #f1f5f9;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px;
+      font-size: 11px;
+      font-family: inherit;
+      resize: vertical;
+      margin-bottom: 6px;
+    }
+    .chip-del {
+      background: transparent;
+      border: none;
+      color: #f87171;
+      font-weight: 700;
+      padding: 2px 5px;
+    }
+    .step-row-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .step-time-badge {
+      display: inline-block;
+      background: rgba(245, 158, 11, 0.18);
+      color: #fbbf24;
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      font-size: 10px;
+      padding: 0 5px;
+      border-radius: 4px;
+      margin-left: 4px;
+      font-weight: 600;
+    }
+    .route-return-row {
+      background: #172554 !important;
+      border: 1px solid #1d4ed8;
+      color: #93c5fd !important;
+      font-weight: 700;
+      cursor: default !important;
+    }
+
+    /* Origin Card */
+    .origin-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--office);
+      border-radius: 8px;
+      padding: 9px;
+      margin-bottom: 8px;
+    }
+    .origin-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .coord-text {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 3px;
+    }
+
+    /* Route Summary */
+    .route-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--office);
+      border-radius: 8px;
+      padding: 9px;
+      font-size: 12px;
+    }
+    .route-box-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 5px;
+      font-weight: 700;
+    }
+    .route-stats {
+      font-size: 12px;
+      color: #cbd5e1;
+      margin-bottom: 6px;
+    }
+    .route-memo-box {
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      color: #fde68a;
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-size: 11px;
+      margin-bottom: 7px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .route-steps {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      max-height: 340px;
+      overflow-y: auto;
+      font-size: 11px;
+      color: #e2e8f0;
+    }
+    .route-steps li {
+      padding: 6px 8px;
+      background: #1e293b;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .route-steps li:hover { background: #293548; }
+    .step-addr {
+      display: block;
+      color: #cbd5e1;
+      font-size: 11px;
+      margin-top: 3px;
+      line-height: 1.35;
+      word-break: keep-all;
+    }
+    .step-merchant-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 10px;
+      margin-top: 4px;
+      padding: 4px 6px;
+      background: rgba(15, 23, 42, 0.65);
+      border-radius: 5px;
+      font-size: 11px;
+      color: #cbd5e1;
+      line-height: 1.4;
+    }
+    .step-merchant-meta span {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+    }
+    .step-merchant-meta b {
+      color: #94a3b8;
+      font-weight: 600;
+    }
+    .step-tel-link {
+      color: #38bdf8 !important;
+      font-weight: 700;
+      text-decoration: underline;
+    }
+    .route-leg-row {
+      padding: 2px 6px !important;
+      background: transparent !important;
+      font-size: 10px !important;
+      font-weight: 700;
+      cursor: default !important;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .route-leg-row:hover { background: transparent !important; }
+    .leg-line-sample {
+      display: inline-block;
+      width: 16px;
+      height: 0;
+      border-top-width: 3px;
+      border-top-style: solid;
+      flex-shrink: 0;
+    }
+    .step-num-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 800;
+      margin-right: 4px;
+      vertical-align: middle;
+    }
+
+    /* Map */
+    #map {
+      flex: 1;
+      height: 100%;
+      background: #0b1220;
+    }
+    .map-pick-banner {
+      position: absolute;
+      top: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #f59e0b;
+      color: #111827;
+      padding: 8px 14px;
+      border-radius: 999px;
+      font-weight: 700;
+      font-size: 12px;
+      z-index: 1200;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.35);
+      display: none;
+    }
+    .map-pick-banner.show { display: block; }
+
+    /* Custom Markers */
+    .origin-pin {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      background: var(--office);
+      color: #fff;
+      font-weight: 800;
+      font-size: 12px;
+      border: 2px solid #fff;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.45);
+    }
+
+    .region-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: #1e293b;
+      color: #f8fafc;
+      border: 2px solid #3b82f6;
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 12px;
+      font-weight: 700;
+      white-space: nowrap;
+      box-shadow: 0 3px 10px rgba(0,0,0,0.4);
+      cursor: pointer;
+    }
+    .region-pill:hover {
+      background: #2563eb;
+      border-color: #fff;
+    }
+    .region-pill-cnt {
+      background: #3b82f6;
+      color: #fff;
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 999px;
+    }
+
+    .order-dot {
+      min-width: 24px;
+      height: 24px;
+      padding: 0 6px;
+      border-radius: 999px;
+      color: #fff;
+      font-size: 11px;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 2px solid #fff;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.4);
+    }
+    .order-dot.office { background: var(--office); }
+    .order-dot.selected-only { background: var(--accent); color: #111827; }
+
+    .popup-box {
+      min-width: 220px;
+      max-width: 280px;
+      font-size: 12px;
+      line-height: 1.5;
+      color: #0f172a;
+      word-break: keep-all;
+    }
+    .popup-title { font-size: 14px; font-weight: 700; margin-bottom: 4px; }
+    .popup-region {
+      display: inline-block;
+      background: #e2e8f0;
+      color: #334155;
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      margin-bottom: 5px;
+      font-weight: 600;
+    }
+    .popup-actions {
+      margin-top: 8px;
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .popup-btn {
+      background: #2563eb;
+      color: #fff;
+      border: none;
+      padding: 5px 8px;
+      border-radius: 5px;
+      font-size: 11px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .popup-btn.remove { background: #ef4444; }
+
+    .toast {
+      position: fixed;
+      bottom: 16px;
+      right: 16px;
+      background: #1e293b;
+      color: #fff;
+      border: 1px solid #475569;
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 12px;
+      z-index: 2000;
+      box-shadow: 0 6px 18px rgba(0,0,0,0.4);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+    }
+    .toast.show { opacity: 1; }
+
+    .mobile-only { display: none !important; }
+
+    .sidebar-mobile-head {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 12px;
+      background: var(--bg);
+      border-bottom: 1px solid var(--border);
+      font-weight: 700;
+      font-size: 13px;
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+
+    .sidebar-backdrop {
+      display: none;
+      position: absolute;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.55);
+      z-index: 850;
+    }
+    .sidebar-backdrop.show { display: block; }
+
+    /* Navigation Buttons in Popup & Route Card */
+    .popup-nav-group {
+      margin-top: 6px;
+      padding-top: 6px;
+      border-top: 1px solid #e2e8f0;
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .nav-link-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 5px 8px;
+      border-radius: 5px;
+      font-size: 11px;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+      border: none;
+    }
+    .nav-kakao, .leaflet-container a.nav-kakao { background: #fee500 !important; color: #111827 !important; }
+    .nav-naver, .leaflet-container a.nav-naver { background: #03c75a !important; color: #ffffff !important; }
+    .nav-tmap, .leaflet-container a.nav-tmap { background: #2563eb !important; color: #ffffff !important; }
+    .nav-roadview, .leaflet-container a.nav-roadview { background: #334155 !important; color: #f8fafc !important; }
+    .nav-sms, .leaflet-container button.nav-sms { background: #0284c7 !important; color: #ffffff !important; border: none !important; }
+    .chip-sms {
+      background: #0284c7;
+      border: none;
+      color: #ffffff;
+      font-weight: 700;
+      padding: 3px 6px;
+      font-size: 11px;
+      border-radius: 4px;
+    }
+
+    /* SMS Draft Modal */
+    .sms-modal-overlay {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.72);
+      z-index: 2500;
+      align-items: center;
+      justify-content: center;
+      padding: 14px;
+    }
+    .sms-modal-overlay.open {
+      display: flex;
+    }
+    .sms-modal {
+      width: 100%;
+      max-width: 420px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: 0 16px 36px rgba(0, 0, 0, 0.55);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .sms-modal-head {
+      padding: 11px 14px;
+      background: var(--bg);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 14px;
+      font-weight: 700;
+    }
+    .sms-modal-body {
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .sms-preset-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .sms-preset-btn {
+      font-size: 11px;
+      padding: 4px 8px;
+      background: var(--panel-light);
+      border: 1px solid var(--border);
+      color: #e2e8f0;
+      border-radius: 5px;
+    }
+    .sms-preset-btn.active {
+      background: #0284c7;
+      border-color: #38bdf8;
+      color: #ffffff;
+      font-weight: 700;
+    }
+    .sms-day-btn, .sms-time-mode-btn {
+      font-size: 12px;
+      padding: 5px 10px;
+      background: var(--panel-light);
+      border: 1px solid var(--border);
+      color: #e2e8f0;
+      border-radius: 6px;
+      font-weight: 600;
+    }
+    .sms-day-btn.active {
+      background: #059669;
+      border-color: #34d399;
+      color: #ffffff;
+      font-weight: 700;
+    }
+    .sms-time-mode-btn.active {
+      background: #d97706;
+      border-color: #fbbf24;
+      color: #ffffff;
+      font-weight: 700;
+    }
+    .sms-specific-panel {
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 6px;
+      padding: 8px;
+      background: var(--bg);
+      border: 1px solid #475569;
+      border-radius: 7px;
+    }
+    .sms-specific-panel.open {
+      display: flex;
+    }
+    .sms-time-chip {
+      font-size: 11px;
+      padding: 4px 8px;
+      background: var(--panel-light);
+      border: 1px solid #475569;
+      color: #fde68a;
+      border-radius: 5px;
+    }
+    .sms-time-chip.active {
+      background: #f59e0b;
+      border-color: #fef08a;
+      color: #111827;
+      font-weight: 700;
+    }
+    .sms-textarea {
+      width: 100%;
+      height: 125px;
+      background: var(--bg);
+      color: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 10px;
+      font-size: 13px;
+      line-height: 1.5;
+      font-family: inherit;
+      resize: vertical;
+      outline: none;
+    }
+    .sms-textarea:focus {
+      border-color: #38bdf8;
+    }
+    .sms-modal-foot {
+      padding: 10px 14px;
+      background: var(--bg);
+      border-top: 1px solid var(--border);
+      display: flex;
+      gap: 8px;
+    }
+    .leaflet-popup-content-wrapper {
+      background: #ffffff !important;
+      color: #0f172a !important;
+      border-radius: 12px !important;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.35) !important;
+    }
+    .popup-box div { color: #1e293b; }
+    .popup-box b { color: #0f172a; }
+    .popup-box a[href^="tel:"] {
+      color: #1d4ed8 !important;
+      font-weight: 700;
+      text-decoration: underline;
+    }
+
+    .step-nav-links {
+      display: flex;
+      gap: 4px;
+      margin-top: 4px;
+    }
+    .step-nav-mini {
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      text-decoration: none;
+      font-weight: 700;
+    }
+
+    @media (max-width: 768px) {
+      .mobile-only { display: inline-flex !important; }
+      .desktop-only { display: none !important; }
+
+      header {
+        padding: 6px 8px;
+        gap: 5px;
+      }
+      .header-row {
+        gap: 5px;
+      }
+      .brand {
+        font-size: 13px;
+        margin-right: 2px;
+      }
+      .btn-group-scroll {
+        width: 100%;
+        flex-wrap: nowrap !important;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+        padding-bottom: 2px;
+      }
+      .btn-group-scroll::-webkit-scrollbar { display: none; }
+      .btn-group-scroll button {
+        flex-shrink: 0;
+        padding: 6px 10px;
+        font-size: 12px;
+      }
+
+      /* 모바일에서는 지역 필터 바를 기본 접힘 처리 (버튼으로 토글) */
+      .region-filter-bar {
+        display: none;
+        padding-top: 6px;
+      }
+      .region-filter-bar.mobile-open {
+        display: flex;
+      }
+      .region-select {
+        flex: 1 1 45%;
+        max-width: none;
+        min-width: 0;
+        font-size: 13px;
+        padding: 6px 8px;
+      }
+
+      /* 모바일 사이드바 드로어 */
+      aside {
+        position: absolute;
+        top: 0;
+        left: 0;
+        bottom: 0;
+        width: 86vw;
+        max-width: 340px;
+        box-shadow: 4px 0 20px rgba(0,0,0,0.55);
+        transform: translateX(0);
+      }
+      aside.collapsed {
+        width: 86vw;
+        max-width: 340px;
+        transform: translateX(-105%);
+        pointer-events: none;
+      }
+      .sidebar-mobile-head {
+        display: flex;
+      }
+      input[type="text"], select {
+        font-size: 14px; /* iOS Safari 자동 확대 방지 */
+      }
+      .popup-box {
+        min-width: 210px;
+        max-width: 240px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <!-- Row 1: 브랜드, 보기 모드(클러스터 / 전체 / 도 / 시 / 군 / 구 / 동 / 전부 숨기기), 파일 입출력 -->
+    <div class="header-row">
+      <a href="./" style="text-decoration:none; color:#93c5fd; font-size:12px; font-weight:700; padding:5px 8px; border:1px solid var(--border); border-radius:6px; background:var(--panel-light); white-space:nowrap;" title="SideNote로 돌아가기">← 노트</a>
+      <button id="toggleSidebarBtn" title="사이드바 열기/닫기">☰ 패널</button>
+      <div class="brand">
+        🗺️ 하람 가맹점 지도
+        <span class="badge-count" id="totalCountBadge">전체 0개</span>
+        <span class="badge-filtered" id="visibleCountBadge">표시 0개</span>
+      </div>
+
+      <div class="spacer"></div>
+
+      <button id="toggleRegionBarBtn" class="mobile-only" title="지역 필터 열기/닫기">📍 필터 ▾</button>
+
+      <div class="btn-group desktop-only">
+        <label for="fileUploadInput" style="cursor:pointer; padding:5px 9px; border:1px solid var(--border); border-radius:6px; background:var(--panel-light); font-size:12px;">
+          📂 JSON/엑셀 불러오기
+        </label>
+        <input type="file" id="fileUploadInput" accept=".json,.xlsx,.xls,.csv" style="display:none;" />
+        <button id="exportJsonBtn">💾 JSON 백업</button>
+      </div>
+
+      <div class="btn-group btn-group-scroll" id="viewModeButtons">
+        <button data-mode="cluster" class="active">클러스터</button>
+        <button data-mode="all">전체</button>
+        <button data-mode="do">도</button>
+        <button data-mode="si">시</button>
+        <button data-mode="gun">군</button>
+        <button data-mode="gu">구</button>
+        <button data-mode="dong">동</button>
+        <button data-mode="hide" class="btn-hide">전부 숨기기</button>
+      </div>
+    </div>
+
+    <!-- Row 2: 도 / 시 / 군 / 구 / 동 지역 필터링 -->
+    <div class="region-filter-bar" id="regionFilterBar">
+      <span class="region-label">📍 지역 필터</span>
+      <select id="filterDo" class="region-select">
+        <option value="">도 / 광역시 전체</option>
+      </select>
+      <select id="filterSi" class="region-select">
+        <option value="">시 전체</option>
+      </select>
+      <select id="filterGun" class="region-select">
+        <option value="">군 전체</option>
+      </select>
+      <select id="filterGu" class="region-select">
+        <option value="">구 전체</option>
+      </select>
+      <select id="filterDong" class="region-select">
+        <option value="">동 / 읍 / 면 전체</option>
+      </select>
+      <button id="resetRegionFilterBtn">지역 초기화</button>
+      <button id="addFilteredToSelectedBtn" title="현재 필터된 업체를 방문 리스트에 일괄 추가">+ 필터 결과 일괄담기</button>
+      <button id="syncHaramCoordsBtn" title="haram-store-dashboard.vercel.app 원본 좌표를 불러와 SideNote DB까지 일괄 덮어쓰기" style="background:rgba(16,185,129,0.22); border-color:#10b981; color:#6ee7b7; font-weight:700;">🔄 기존지도 좌표 동기화</button>
+    </div>
+  </header>
+
+  <div class="main-container">
+    <div id="sidebarBackdrop" class="sidebar-backdrop"></div>
+    <aside id="sidebar">
+      <div class="sidebar-mobile-head">
+        <span>📋 방문 리스트 & 최적 경로</span>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <label for="fileUploadInput" style="cursor:pointer; padding:3px 7px; border:1px solid var(--border); border-radius:5px; background:var(--panel-light); font-size:11px;">📂 파일</label>
+          <button id="closeSidebarMobileBtn" style="padding:3px 8px; font-weight:700;">✕ 닫기</button>
+        </div>
+      </div>
+      <!-- 1. 업체 선택 & 필터 -->
+      <div class="section">
+        <div class="section-title">
+          <span>📍 방문 업체 리스트 (<span id="selectedCount">0</span>)</span>
+          <div style="display:flex; gap:4px;">
+            <button id="toggleBulkPasteBtn" style="font-size:11px; padding:3px 7px;" title="엑셀 업무표 복사 후 붙여넣기">📋 업무표 붙여넣기</button>
+            <button id="clearSelectedBtn" style="font-size:11px; padding:3px 7px;">비우기</button>
+          </div>
+        </div>
+
+        <div class="bulk-paste-box" id="bulkPasteBox">
+          <div class="small-muted" style="margin-bottom:5px;">
+            엑셀에서 업무표 행(날짜·담당자·상호·업무구분·증상·전화·주소)을 복사해 붙여넣으세요.
+          </div>
+          <textarea id="bulkPasteTextarea" placeholder="예: 12.11	허윤호	코끼리	중랑구	장비회수	폐업 장비 회수 (TS201...)	010-9141-4183	서울 중랑구..."></textarea>
+          <div class="row" style="margin-bottom:0;">
+            <input type="text" id="bulkAssigneeFilter" placeholder="담당자 필터 (예: 허윤호, 비우면 전체)" style="flex:1; font-size:11px; padding:4px 6px;" />
+            <button id="runBulkPasteBtn" class="btn-accent" style="padding:4px 9px;">일괄 등록</button>
+          </div>
+        </div>
+
+        <div class="toggle-row">
+          <label>
+            <input type="checkbox" id="onlySelectedToggle" />
+            선택 업체 핀만 지도에 보이기
+          </label>
+        </div>
+
+        <div class="row">
+          <input type="text" id="merchantSearchInput" placeholder="업체명, 주소, 사업자번호 검색..." autocomplete="off" />
+        </div>
+        <div class="search-results" id="searchResults"></div>
+
+        <div class="selected-list" id="selectedList" style="margin-top:8px;">
+          <div class="small-muted">검색하거나 지도 핀을 클릭해 방문할 업체를 추가하세요.</div>
+        </div>
+      </div>
+
+      <!-- 2. 출발지 설정 (기본값: 경기도 김포시 태장로 755) -->
+      <div class="section">
+        <div class="section-title">
+          <span>🚗 출발지 설정</span>
+        </div>
+
+        <div class="origin-card">
+          <div class="origin-header">
+            <span style="color:#60a5fa;">🏢 출발지</span>
+            <div style="display:flex; gap:4px;">
+              <button id="resetOfficeDefaultBtn" style="font-size:10px; padding:2px 6px;" title="기본 주소(김포시 태장로 755)로 복원">기본값</button>
+              <button id="pickOfficeMapBtn" style="font-size:11px; padding:3px 6px;">지도 클릭</button>
+            </div>
+          </div>
+          <div class="row">
+            <input type="text" id="officeAddrInput" placeholder="출발지 주소 입력" />
+            <button id="searchOfficeBtn" class="btn-office">검색</button>
+          </div>
+          <div class="coord-text" id="officeCoordText">좌표 확인 중...</div>
+        </div>
+
+        <!-- 경로 옵션 및 실행 -->
+        <div class="row" style="margin-top:8px;">
+          <select id="routeTypeSelect" style="flex:1;">
+            <option value="road">도로 경로</option>
+            <option value="straight">직선 경로</option>
+          </select>
+          <button id="calcRouteBtn" class="btn-accent" style="flex:1.2;">⚡ 최적 경로 짜기</button>
+        </div>
+        <div class="row" style="margin-top:6px;">
+          <input type="text" id="routeMemoInput" placeholder="공유 메모 (예: 12/9 오전 파주·일산 A/S)" />
+        </div>
+        <div class="row" style="margin-bottom:0;">
+          <button id="shareRouteBtn" class="btn-office" style="flex:1.2;">🔗 경로 링크 공유</button>
+          <button id="clearRouteBtn" style="flex:1;">경로선 지우기</button>
+        </div>
+      </div>
+
+      <!-- 3. 최적 경로 결과 -->
+      <div class="section" style="border-bottom:none;">
+        <div class="section-title">
+          <span>🧭 최적 경로 결과</span>
+        </div>
+        <div id="routeResultArea">
+          <div class="small-muted">업체를 1개 이상 선택하고 [최적 경로 짜기]를 누르면 최적 방문 순서와 경로가 표시됩니다.</div>
+        </div>
+      </div>
+    </aside>
+
+    <div id="map"></div>
+    <div id="mapPickBanner" class="map-pick-banner">지도를 클릭해 출발 위치를 지정하세요 (취소: ESC)</div>
+  </div>
+
+  <!-- SMS 초안 수정 & 발송 모달 -->
+  <div id="smsModalOverlay" class="sms-modal-overlay">
+    <div class="sms-modal" onclick="event.stopPropagation()">
+      <div class="sms-modal-head">
+        <span id="smsModalTitle">💬 방문 안내 문자</span>
+        <button type="button" id="closeSmsModalBtn" style="padding:3px 8px; font-weight:700;">✕</button>
+      </div>
+      <div class="sms-modal-body">
+        <div class="row" style="margin-bottom:0;">
+          <span style="font-size:12px; color:var(--muted); width:54px; flex-shrink:0;">받는번호</span>
+          <input type="text" id="smsPhoneInput" placeholder="전화번호 입력 (예: 010-1234-5678)" />
+        </div>
+
+        <div class="row" style="margin-bottom:0;">
+          <span style="font-size:12px; color:var(--muted); width:54px; flex-shrink:0;">표시상호</span>
+          <input type="text" id="smsStoreNameInput" placeholder="문자 호칭용 상호명" />
+          <button type="button" id="resetRawStoreNameBtn" style="font-size:11px; padding:4px 7px;" title="DB 원본 상호명으로 전환">원본</button>
+        </div>
+
+        <div>
+          <div class="small-muted" style="margin-bottom:4px;">1) 업무 문구 선택</div>
+          <div class="sms-preset-group" id="smsTemplateButtons">
+            <button type="button" class="sms-preset-btn" data-tpl="폐업회수">장비회수</button>
+            <button type="button" class="sms-preset-btn" data-tpl="추가설치">교체/추가설치</button>
+            <button type="button" class="sms-preset-btn" data-tpl="신규설치">신규설치</button>
+            <button type="button" class="sms-preset-btn" data-tpl="AS">AS/점검</button>
+            <button type="button" class="sms-preset-btn" data-tpl="기본">일반방문</button>
+          </div>
+        </div>
+
+        <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:flex-start;">
+          <div>
+            <div class="small-muted" style="margin-bottom:4px;">2) 방문 날짜</div>
+            <div class="sms-preset-group" id="smsDayButtons">
+              <button type="button" class="sms-day-btn active" data-day="내일">내일</button>
+              <button type="button" class="sms-day-btn" data-day="오늘">오늘</button>
+            </div>
+          </div>
+
+          <div style="flex:1; min-width:190px;">
+            <div class="small-muted" style="margin-bottom:4px;">3) 방문 시간</div>
+            <div class="sms-preset-group" id="smsTimeModeButtons">
+              <button type="button" class="sms-time-mode-btn" data-tmode="오전 중">오전 중</button>
+              <button type="button" class="sms-time-mode-btn active" data-tmode="오후 중">오후 중</button>
+              <button type="button" class="sms-time-mode-btn" data-tmode="특정시간">특정시간</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="sms-specific-panel" id="smsSpecificPanel">
+          <div class="sms-preset-group" id="smsSpecificChips">
+            <button type="button" class="sms-time-chip" data-stime="10시경">10시경</button>
+            <button type="button" class="sms-time-chip" data-stime="11시경">11시경</button>
+            <button type="button" class="sms-time-chip" data-stime="12시경">12시경</button>
+            <button type="button" class="sms-time-chip" data-stime="13시경">13시경</button>
+            <button type="button" class="sms-time-chip" data-stime="14시경">14시경</button>
+            <button type="button" class="sms-time-chip" data-stime="15시경">15시경</button>
+            <button type="button" class="sms-time-chip" data-stime="16시경">16시경</button>
+            <button type="button" class="sms-time-chip" data-stime="17시경">17시경</button>
+          </div>
+          <div class="row" style="margin-bottom:0;">
+            <input type="text" id="smsCustomTimeInput" placeholder="직접 입력 (예: 11시 30분경, 15시)" />
+          </div>
+        </div>
+
+        <div>
+          <div class="small-muted" style="margin-bottom:4px;">4) 문자 내용 확인 및 수정 (자동 발송되지 않습니다)</div>
+          <textarea id="smsBodyTextarea" class="sms-textarea"></textarea>
+        </div>
+      </div>
+      <div class="sms-modal-foot">
+        <button type="button" id="copySmsTextBtn" style="flex:1; padding:8px;">📋 문구 복사</button>
+        <button type="button" id="openSmsAppBtn" class="btn-office" style="flex:1.4; padding:8px; font-weight:700;">📱 문자앱 열기</button>
+      </div>
+    </div>
+  </div>
+
+    <!-- 장비 사진/스펙 미리보기 모달 -->
+  <div id="equipModalOverlay" class="sms-modal-overlay" onclick="window.closeEquipModal()">
+    <div class="sms-modal" onclick="event.stopPropagation()" style="max-width:420px;">
+      <div class="sms-modal-head">
+        <span id="equipModalTitle">📷 장비 정보</span>
+        <button type="button" onclick="window.closeEquipModal()" style="padding:3px 8px; font-weight:700;">✕</button>
+      </div>
+      <div class="sms-modal-body" id="equipModalBody" style="max-height:70vh; overflow-y:auto;"></div>
+      <div class="sms-modal-foot">
+        <button type="button" onclick="window.closeEquipModal()" class="btn-office" style="flex:1; padding:8px; font-weight:700;">닫기</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+
+  <script>
+    // =========================================================================
+    // 1. Constants, Default Origin & State
+    // =========================================================================
+    const DB_NAME = 'haram_store_dashboard_db';
+    const STORE_NAME = 'merchants';
+    const STORAGE_ORIGIN_KEY = 'haram_map_origin_v3';
+    const STORAGE_SELECTED_KEY = 'haram_map_selected_ids_v1';
+    const STORAGE_CONSTRAINTS_KEY = 'haram_map_constraints_v1';
+    const STORAGE_ROUTE_MEMO_KEY = 'haram_map_route_memo_v1';
+
+    const DEFAULT_ORIGIN = {
+      address: '경기도 김포시 태장로 755',
+      lat: 37.6448,
+      lng: 126.6716,
+      needsGeocode: true
+    };
+
+    let allMerchants = [];
+    let allEquipments = [];
+    try { allEquipments = JSON.parse(localStorage.getItem('sidenote_map_equipments_v1') || '[]'); } catch (e) {}
+
+    function normalizeEquipKey(raw) {
+      return String(raw || '').toUpperCase().replace(/[-_\s/.·]+/g, '').trim();
+    }
+
+    function findMatchedEquipments(text) {
+      const raw = String(text || '').trim();
+      if (!raw || !allEquipments.length) return [];
+      const withoutPhones = raw.replace(/0\d{1,2}[-\s.]?\d{3,4}[-\s.]?\d{4}/g, ' ');
+      const compactText = normalizeEquipKey(withoutPhones);
+      const tokenSet = new Set(
+        withoutPhones.split(/[^A-Za-z0-9가-힣-_]+/).map(normalizeEquipKey).filter(t => t.length >= 2)
+      );
+      const scored = [];
+      const seen = new Set();
+      for (const eq of allEquipments) {
+        const keys = [eq.model_code, ...(Array.isArray(eq.aliases) ? eq.aliases : [])]
+          .map(normalizeEquipKey)
+          .filter(k => k.length >= 2);
+        let bestLen = 0;
+        for (const k of keys) {
+          const isNum = /^\d+$/.test(k);
+          const ok = isNum ? tokenSet.has(k) : (tokenSet.has(k) || compactText.includes(k));
+          if (ok && k.length > bestLen) bestLen = k.length;
+        }
+        if (bestLen > 0 && !seen.has(eq.id)) {
+          seen.add(eq.id);
+          scored.push({ eq, bestLen });
+        }
+      }
+      return scored.sort((a, b) => b.bestLen - a.bestLen).map(x => x.eq);
+    }
+
+    function buildEquipChipsHtml(text) {
+      const list = findMatchedEquipments(text);
+      if (!list.length) return '';
+      return '<div style="display:flex; flex-wrap:wrap; gap:4px; margin-top:4px;">' + list.map(eq => {
+        const thumb = (Array.isArray(eq.photos) && eq.photos[0] && eq.photos[0].url) ? eq.photos[0].url : '';
+        const imgTag = thumb
+          ? `<img src="${escapeHtml(thumb)}" style="width:16px; height:16px; border-radius:50%; object-fit:cover;" />`
+          : '📷';
+        return `<button type="button" onclick="event.stopPropagation(); window.openEquipModal('${encodeURIComponent(eq.id)}')" style="display:inline-flex; align-items:center; gap:4px; font-size:10px; padding:2px 6px; border-radius:999px; background:rgba(99,102,241,0.22); border:1px solid #818cf8; color:#e0e7ff; font-weight:700;">${imgTag} ${escapeHtml(eq.model_code)}</button>`;
+      }).join('') + '</div>';
+    }
+
+    window.openEquipModal = function(encodedId) {
+      const id = decodeURIComponent(encodedId);
+      const eq = allEquipments.find(x => x.id === id);
+      if (!eq) return;
+      document.getElementById('equipModalTitle').textContent = `📷 ${eq.model_code}${eq.category ? ' · ' + eq.category : ''}`;
+      const photosHtml = (Array.isArray(eq.photos) && eq.photos.length > 0)
+        ? eq.photos.map(p => `
+            <div style="margin-bottom:8px; text-align:center;">
+              <a href="${escapeHtml(p.url)}" target="_blank" rel="noopener">
+                <img src="${escapeHtml(p.url)}" style="width:100%; max-height:240px; object-fit:contain; border-radius:8px; background:#0f172a; border:1px solid var(--border);" />
+              </a>
+              ${(p.label || p.tag) ? `<div class="small-muted" style="margin-top:2px;">${escapeHtml(p.label || p.tag)}</div>` : ''}
+            </div>
+          `).join('')
+        : '<div class="small-muted" style="padding:16px; text-align:center; border:1px dashed var(--border); border-radius:8px;">아직 등록된 장비 사진이 없습니다.<br>SideNote [장비] 탭에서 사진을 올려주세요.</div>';
+      const aliasHtml = (Array.isArray(eq.aliases) && eq.aliases.length > 0)
+        ? `<div class="small-muted">유사 표기: ${escapeHtml(eq.aliases.join(', '))}</div>`
+        : '';
+      const memoHtml = eq.spec_memo
+        ? `<div style="padding:8px; border-radius:6px; background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.35); color:#fde68a; font-size:12px; white-space:pre-wrap; line-height:1.45;">${escapeHtml(eq.spec_memo)}</div>`
+        : '';
+      document.getElementById('equipModalBody').innerHTML = aliasHtml + photosHtml + memoHtml;
+      document.getElementById('equipModalOverlay').classList.add('open');
+    };
+
+    window.closeEquipModal = function() {
+      document.getElementById('equipModalOverlay').classList.remove('open');
+    };
+
+    async function fetchEquipmentsFromSideNoteSupabase() {
+      if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return;
+      const session = getSideNoteSession();
+      if (!session || !session.access_token) return;
+      try {
+        const res = await fetch(
+          `${SUPABASE_URL}/rest/v1/equipments?select=id,model_code,aliases,category,van_maker,spec_memo,photos&order=model_code.asc`,
+          {
+            headers: {
+              'apikey': SUPABASE_ANON_KEY,
+              'Authorization': `Bearer ${session.access_token}`
+            }
+          }
+        );
+        if (!res.ok) return;
+        const rows = await res.json();
+        if (Array.isArray(rows)) {
+          allEquipments = rows;
+          localStorage.setItem('sidenote_map_equipments_v1', JSON.stringify(rows));
+        }
+      } catch (e) {}
+    }
+    let selectedIds = new Set(JSON.parse(localStorage.getItem(STORAGE_SELECTED_KEY) || '[]'));
+    // { [merchantId]: { fixedOrder: number | null, timeNote: string } }
+    let visitConstraints = JSON.parse(localStorage.getItem(STORAGE_CONSTRAINTS_KEY) || '{}');
+    let routeMemo = localStorage.getItem(STORAGE_ROUTE_MEMO_KEY) || '';
+    let viewMode = 'cluster'; // cluster | all | do | si | gun | gu | dong | hide
+    let onlySelected = false;
+    let pickingOrigin = false;
+    let pickingMerchantId = null;
+    const geocodeMemoryCache = new Map();
+
+    const regionFilter = { do: '', si: '', gun: '', gu: '', dong: '' };
+
+    function loadInitialOrigin() {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_ORIGIN_KEY) || 'null');
+      if (!saved || (!saved.address && saved.lat == null)) {
+        return { ...DEFAULT_ORIGIN };
+      }
+      return saved;
+    }
+
+    let origin = loadInitialOrigin();
+    let lastRouteState = null;
+
+    // =========================================================================
+    // 2. Map Initialization
+    // =========================================================================
+    const map = L.map('map', { zoomControl: true }).setView([37.6448, 126.6716], 11);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap contributors'
+    }).addTo(map);
+
+    const clusterLayer = L.markerClusterGroup({
+      chunkedLoading: true,
+      maxClusterRadius: 50
+    });
+    const plainLayer = L.layerGroup();
+    const regionGroupLayer = L.layerGroup();
+    const selectedLayer = L.layerGroup().addTo(map);
+    const originLayer = L.layerGroup().addTo(map);
+    const routeLayer = L.layerGroup().addTo(map);
+
+    // =========================================================================
+    // 3. Toast & Escape Helpers
+    // =========================================================================
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    // =========================================================================
+    // 4. IndexedDB Helper
+    // =========================================================================
+    function openDB() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, 2);
+        req.onupgradeneeded = (e) => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains(STORE_NAME)) {
+            db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function saveMerchantsToDB(items) {
+      const db = await openDB();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        items.forEach(item => store.put(item));
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+
+    async function loadMerchantsFromDB() {
+      const db = await openDB();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const store = tx.objectStore(STORE_NAME);
+        const req = store.getAll();
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    // =========================================================================
+    // 5. Smart Address Extraction, Shift Recovery & Korean Region Parser
+    // =========================================================================
+    const SEOUL_GU = new Set([
+      '강남구','강동구','강북구','강서구','관악구','광진구','구로구','금천구','노원구','도봉구',
+      '동대문구','동작구','마포구','서대문구','서초구','성동구','성북구','송파구','양천구','영등포구',
+      '용산구','은평구','종로구','중구','중랑구'
+    ]);
+
+    const GYEONGGI_SI = new Set([
+      '고양시','과천시','광명시','광주시','구리시','군포시','김포시','남양주시','동두천시','부천시',
+      '성남시','수원시','시흥시','안산시','안성시','안양시','양주시','여주시','오산시','용인시',
+      '의왕시','의정부시','이천시','파주시','평택시','포천시','하남시','화성시'
+    ]);
+
+    const GYEONGGI_GUN = new Set(['가평군','양평군','연천군']);
+
+    const INCHEON_GU = new Set(['계양구','미추홀구','남동구','동구','부평구','서구','연수구','중구']);
+    const INCHEON_GUN = new Set(['강화군','옹진군']);
+
+    const EXTRA_SI_TO_DO = {
+      '천안시': '충청남도', '아산시': '충청남도', '서산시': '충청남도', '당진시': '충청남도', '논산시': '충청남도', '공주시': '충청남도', '보령시': '충청남도',
+      '청주시': '충청북도', '충주시': '충청북도', '제천시': '충청북도',
+      '춘천시': '강원특별자치도', '원주시': '강원특별자치도', '강릉시': '강원특별자치도', '속초시': '강원특별자치도', '동해시': '강원특별자치도',
+      '전주시': '전북특별자치도', '익산시': '전북특별자치도', '군산시': '전북특별자치도',
+      '여수시': '전라남도', '순천시': '전라남도', '목포시': '전라남도', '광양시': '전라남도',
+      '포항시': '경상북도', '구미시': '경상북도', '경주시': '경상북도', '경산시': '경상북도', '안동시': '경상북도',
+      '창원시': '경상남도', '김해시': '경상남도', '진주시': '경상남도', '양산시': '경상남도', '거제시': '경상남도',
+      '제주시': '제주특별자치도', '서귀포시': '제주특별자치도'
+    };
+
+    const SIDO_MAP = {
+      '서울': '서울특별시', '서울시': '서울특별시', '서울특별시': '서울특별시',
+      '경기': '경기도', '경기도': '경기도',
+      '인천': '인천광역시', '인천시': '인천광역시', '인천광역시': '인천광역시',
+      '부산': '부산광역시', '부산시': '부산광역시', '부산광역시': '부산광역시',
+      '대구': '대구광역시', '대구시': '대구광역시', '대구광역시': '대구광역시',
+      '대전': '대전광역시', '대전시': '대전광역시', '대전광역시': '대전광역시',
+      '광주': '광주광역시', '광주시': '광주광역시', '광주광역시': '광주광역시',
+      '울산': '울산광역시', '울산시': '울산광역시', '울산광역시': '울산광역시',
+      '세종': '세종특별자치시', '세종시': '세종특별자치시', '세종특별자치시': '세종특별자치시',
+      '강원': '강원특별자치도', '강원도': '강원특별자치도', '강원특별자치도': '강원특별자치도',
+      '충북': '충청북도', '충청북도': '충청북도',
+      '충남': '충청남도', '충청남도': '충청남도',
+      '전북': '전북특별자치도', '전라북도': '전북특별자치도', '전북특별자치도': '전북특별자치도',
+      '전남': '전라남도', '전라남도': '전라남도',
+      '경북': '경상북도', '경상북도': '경상북도',
+      '경남': '경상남도', '경상남도': '경상남도',
+      '제주': '제주특별자치도', '제주도': '제주특별자치도', '제주특별자치도': '제주특별자치도'
+    };
+
+    function looksLikeKoreanAddress(val) {
+      if (!val || typeof val !== 'string') return false;
+      const s = val.trim();
+      if (s.length < 4) return false;
+      if (/^[\d\-\s\(\)]+$/.test(s)) return false;
+      const hasAdmin = /(서울|경기|인천|부산|대구|대전|광주|울산|세종|강원|충북|충남|전북|전남|경북|경남|제주|[가-힣]{1,5}(특별시|광역시|특별자치시|특별자치도|도|시|군|구))/.test(s);
+      const hasDetail = /([가-힣0-9]+(동|읍|면|리|가|로|길)\b|\d+-\d+)/.test(s);
+      return hasAdmin && (hasDetail || s.split(/\s+/).length >= 2);
+    }
+
+    function extractBestAddress(raw, name, bizNo, phone) {
+      const baseKeys = [
+        'address', 'addr', 'roadAddress', 'roadAddr', 'doroAddress', 'doroAddr',
+        'fullAddress', 'fullAddr', 'jibunAddress', 'jibunAddr',
+        'addr1', 'address1', 'baseAddress', 'storeAddress', 'storeAddr',
+        'merchantAddress', 'merchantAddr', 'bizAddress', 'bizAddr', 'placeAddress',
+        'location', 'loc',
+        '주소', '도로명주소', '지번주소', '전체주소', '가맹점주소', '매장주소',
+        '지점주소', '사업장주소', '사업장소재지', '소재지', '설치주소', '기본주소', '주소1'
+      ];
+      const detailKeys = [
+        'addr2', 'address2', 'detailAddress', 'detailAddr', 'addressDetail',
+        '상세주소', '주소2', '나머지주소'
+      ];
+
+      let baseAddr = '';
+      for (const k of baseKeys) {
+        if (raw[k] != null && String(raw[k]).trim()) {
+          const cand = String(raw[k]).trim();
+          if (looksLikeKoreanAddress(cand)) {
+            baseAddr = cand;
+            break;
+          } else if (!baseAddr) {
+            baseAddr = cand;
+          }
+        }
+      }
+
+      let detailAddr = '';
+      for (const k of detailKeys) {
+        if (raw[k] != null && String(raw[k]).trim()) {
+          detailAddr = String(raw[k]).trim();
+          break;
+        }
+      }
+
+      let combined = baseAddr;
+      if (detailAddr && !combined.includes(detailAddr)) {
+        combined = combined ? `${combined} ${detailAddr}` : detailAddr;
+      }
+
+      if (!looksLikeKoreanAddress(combined)) {
+        const excludeValues = new Set([name, bizNo, phone].filter(Boolean));
+        const candidates = [];
+        for (const [k, v] of Object.entries(raw)) {
+          if (typeof v !== 'string') continue;
+          const s = v.trim();
+          if (!s || excludeValues.has(s)) continue;
+          if (/^(id|lat|lng|lon|x|y|bizNo|phone|tel|name|storeName|merchantName)$/i.test(k)) continue;
+          if (looksLikeKoreanAddress(s)) {
+            candidates.push({ key: k, val: s, len: s.length });
+          }
+        }
+        if (candidates.length > 0) {
+          candidates.sort((a, b) => b.len - a.len);
+          combined = candidates[0].val;
+        }
+      }
+
+      if (!combined) {
+        const parts = [
+          raw.regionDo || raw.sido || raw['시도'],
+          raw.regionSi || raw.si || raw.sigungu || raw['시군구'],
+          raw.regionGun || raw.gun || raw['군'],
+          raw.regionGu || raw.gu || raw['구'],
+          raw.regionDong || raw.dong || raw['동']
+        ].map(x => String(x || '').trim()).filter(x => x && x !== '기타');
+        if (parts.length > 0) {
+          combined = Array.from(new Set(parts)).join(' ');
+        }
+      }
+
+      return combined.replace(/\s+/g, ' ').trim();
+    }
+
+    function parseKoreanRegion(address = '') {
+      const clean = String(address).trim().replace(/\s+/g, ' ');
+      const tokens = clean.split(' ').filter(Boolean);
+      let regionDo = '기타';
+      let regionSi = '기타';
+      let regionGun = '기타';
+      let regionGu = '기타';
+      let regionDong = '기타';
+
+      if (tokens.length === 0) {
+        return { regionDo, regionSi, regionGun, regionGu, regionDong };
+      }
+
+      if (SIDO_MAP[tokens[0]]) {
+        regionDo = SIDO_MAP[tokens[0]];
+      }
+
+      for (let i = 0; i < Math.min(tokens.length, 6); i++) {
+        const t = tokens[i].replace(/[,()]/g, '');
+        if (!t) continue;
+
+        if (i === 0 && SIDO_MAP[t]) continue;
+
+        if (regionSi === '기타' && /시$/.test(t) && !SIDO_MAP[t]) {
+          regionSi = t;
+          continue;
+        }
+
+        if (regionGun === '기타' && /군$/.test(t) && t.length >= 2) {
+          regionGun = t;
+          continue;
+        }
+
+        if (regionGu === '기타' && /구$/.test(t) && t.length >= 2) {
+          regionGu = t;
+          continue;
+        }
+
+        if (regionDong === '기타' && /[가-힣0-9]+(동|읍|면)$/.test(t) && t.length >= 2) {
+          regionDong = t;
+        }
+      }
+
+      if (regionDong === '기타') {
+        const parenMatch = clean.match(/\(([가-힣0-9]+(?:동|읍|면|가))\)/);
+        if (parenMatch) regionDong = parenMatch[1];
+      }
+
+      if (regionDo === '기타') {
+        if (GYEONGGI_SI.has(regionSi) || GYEONGGI_GUN.has(regionGun)) {
+          regionDo = '경기도';
+        } else if (EXTRA_SI_TO_DO[regionSi]) {
+          regionDo = EXTRA_SI_TO_DO[regionSi];
+        } else if (SEOUL_GU.has(regionGu) && regionSi === '기타') {
+          regionDo = '서울특별시';
+        } else if ((INCHEON_GU.has(regionGu) || INCHEON_GUN.has(regionGun)) && regionSi === '기타') {
+          regionDo = '인천광역시';
+        }
+      }
+
+      if (regionSi === '기타' && /특별시|광역시|자치시/.test(regionDo)) {
+        regionSi = regionDo;
+      }
+
+      return { regionDo, regionSi, regionGun, regionGu, regionDong };
+    }
+
+    function normalizeMerchant(raw, idx = 0) {
+      const name = String(
+        raw.name || raw.storeName || raw.merchantName || raw.title ||
+        raw['상호명'] || raw['가맹점명'] || raw['업체명'] || raw['지점명'] || raw['매장명'] || ''
+      ).trim();
+
+      const ceo = String(
+        raw.ceo || raw.ceoName || raw.repName || raw.representative || raw.owner || raw.ownerName || raw.rprsNm ||
+        raw['대표자명'] || raw['대표자'] || raw['대표자성명'] || raw['대표'] || raw['점주명'] || raw['성명'] || ''
+      ).trim();
+
+      const bizNo = String(
+        raw.bizNo || raw.businessNumber || raw.bizNum || raw.bizrno ||
+        raw['사업자번호'] || raw['사업자등록번호'] || ''
+      ).trim();
+
+      const phone = String(
+        raw.phone || raw.tel || raw.mobile || raw.contact || raw.telNo ||
+        raw['전화번호'] || raw['연락처'] || raw['대표전화'] || raw['휴대폰'] || ''
+      ).trim();
+
+      const memo = String(
+        raw.memo || raw.note || raw.category || raw.bizType || raw.vanCode ||
+        raw['메모'] || raw['비고'] || raw['업종'] || raw['구분'] || ''
+      ).trim();
+
+      const lat = parseFloat(raw.lat ?? raw.latitude ?? raw.y ?? raw['위도']);
+      const lng = parseFloat(raw.lng ?? raw.lon ?? raw.longitude ?? raw.x ?? raw['경도']);
+
+      if (!name || Number.isNaN(lat) || Number.isNaN(lng)) return null;
+
+      const address = extractBestAddress(raw, name, bizNo, phone);
+      const parsed = parseKoreanRegion(address);
+      const id = raw.id || bizNo || `${name}_${lat.toFixed(5)}_${lng.toFixed(5)}_${idx}`;
+
+      const pickRegion = (rawVal, parsedVal) => {
+        const v = String(rawVal || '').trim();
+        return (v && v !== '기타') ? v : parsedVal;
+      };
+
+      return {
+        id,
+        dbId: raw.dbId || null,
+        ceo,
+        bizNo,
+        name,
+        address,
+        phone,
+        memo,
+        lat,
+        lng,
+        isPrecise: raw.isPrecise === true || raw.is_precise === true,
+        vans: Array.isArray(raw.vans)
+          ? raw.vans.map(v => String(v).trim().toUpperCase()).filter(Boolean)
+          : (raw.van ? [String(raw.van).trim().toUpperCase()] : []),
+        tidCount: Number(raw.tidCount ?? raw.tid_count ?? 0) || 0,
+        merchantCount: Number(raw.merchantCount ?? raw.merchant_count ?? 0) || 0,
+        bizType: String(raw.bizType || raw.biz_type || '').trim(),
+        corpName: String(raw.corpName || raw.corp_name || '').trim(),
+        bizCategory: String(raw.bizCondition || raw.bizCategory || raw.biz_category || '').trim(),
+        bizItem: String(raw.bizItem || raw.biz_item || '').trim(),
+        bizStatus: String(raw.status || raw.bizStatus || raw.biz_status || '').trim(),
+        taxType: String(raw.taxType || raw.tax_type || '').trim(),
+        openDate: String(raw.openDate || raw.open_date || '').trim(),
+        closeDate: String(raw.closeDate || raw.close_date || '').trim(),
+        installedEquipments: Array.isArray(raw.installedEquipments) ? raw.installedEquipments : (Array.isArray(raw.installed_equipments) ? raw.installed_equipments : []),
+        supportHistory: Array.isArray(raw.supportHistory) ? raw.supportHistory : (Array.isArray(raw.support_history) ? raw.support_history : []),
+        regionDo: pickRegion(raw.regionDo || raw.sido, parsed.regionDo),
+        regionSi: pickRegion(raw.regionSi || raw.si, parsed.regionSi),
+        regionGun: pickRegion(raw.regionGun || raw.gun, parsed.regionGun),
+        regionGu: pickRegion(raw.regionGu || raw.gu, parsed.regionGu),
+        regionDong: pickRegion(raw.regionDong || raw.dong, parsed.regionDong)
+      };
+    }
+
+    function upsertMerchants(rawList) {
+      const mapById = new Map(allMerchants.map(m => [m.id, m]));
+      let addedOrUpdated = 0;
+      rawList.forEach((raw, i) => {
+        const norm = normalizeMerchant(raw, i);
+        if (norm) {
+          mapById.set(norm.id, norm);
+          addedOrUpdated++;
+        }
+      });
+      allMerchants = Array.from(mapById.values());
+      return addedOrUpdated;
+    }
+
+    // =========================================================================
+    // 6. Initial Load
+    // =========================================================================
+    async function initData() {
+      try {
+        const dbItems = await loadMerchantsFromDB();
+        if (dbItems.length > 0) {
+          allMerchants = dbItems.map((item, i) => normalizeMerchant(item, i)).filter(Boolean);
+        }
+      } catch (e) {
+        console.warn('IndexedDB load warning:', e);
+      }
+
+      try {
+        const supaList = await fetchMerchantsFromSideNoteSupabase();
+        if (supaList.length > 0) {
+          const cnt = upsertMerchants(supaList);
+          await saveMerchantsToDB(allMerchants);
+          showToast(`SideNote DB 자동 동기화 완료 (${cnt}곳)`);
+        }
+      } catch (e) {
+        console.log('SideNote DB 로드 생략:', e.message);
+      }
+
+      // haram-store-dashboard.vercel.app 원본 좌표를 최우선 적용 (기존 지도와 100% 동일 좌표 유지)
+      await applyHaramDashboardCoords(false);
+
+      renderOriginUI();
+      renderOriginMarker();
+      if (origin && origin.needsGeocode && origin.address) {
+        geocodeAddress(origin.address).then(found => {
+          if (found) {
+            origin.lat = found.lat;
+            origin.lng = found.lng;
+            origin.needsGeocode = false;
+            saveOrigin();
+            renderOriginUI();
+            renderOriginMarker();
+          }
+        }).catch(() => {});
+      }
+
+      updateCountBadges();
+      rebuildRegionDropdowns();
+
+      // 공유 URL(?s=... 또는 #r=...)이 있으면 자동 복원 및 경로 계산
+      await fetchEquipmentsFromSideNoteSupabase();
+      const loadedFromShare = await applySharedRouteFromUrl();
+      document.getElementById('routeMemoInput').value = routeMemo;
+      renderSelectedList();
+      renderMapMarkers(loadedFromShare);
+
+      if (loadedFromShare) {
+        calculateOptimalRoute();
+      }
+    }
+
+    function updateCountBadges(visibleCount = null) {
+      document.getElementById('totalCountBadge').textContent = `전체 ${allMerchants.length.toLocaleString()}개`;
+      const vCnt = visibleCount !== null ? visibleCount : getFilteredMerchants().length;
+      document.getElementById('visibleCountBadge').textContent = `표시 ${vCnt.toLocaleString()}개`;
+    }
+
+    // =========================================================================
+    // 7. Cascading Region Filters (도 / 시 / 군 / 구 / 동)
+    // =========================================================================
+    function buildOptions(selectEl, placeholder, items, fieldKey, currentVal) {
+      const counts = new Map();
+      items.forEach(m => {
+        const val = m[fieldKey] || '기타';
+        if (fieldKey === 'regionGun' && val === '기타') return;
+        counts.set(val, (counts.get(val) || 0) + 1);
+      });
+      const sorted = Array.from(counts.entries()).sort((a, b) => {
+        if (a[0] === '기타') return 1;
+        if (b[0] === '기타') return -1;
+        return b[1] - a[1];
+      });
+
+      selectEl.innerHTML = `<option value="">${placeholder} (${sorted.length})</option>` +
+        sorted.map(([name, cnt]) =>
+          `<option value="${escapeHtml(name)}" ${name === currentVal ? 'selected' : ''}>${escapeHtml(name)} (${cnt})</option>`
+        ).join('');
+    }
+
+    function rebuildRegionDropdowns() {
+      const doEl = document.getElementById('filterDo');
+      const siEl = document.getElementById('filterSi');
+      const gunEl = document.getElementById('filterGun');
+      const guEl = document.getElementById('filterGu');
+      const dongEl = document.getElementById('filterDong');
+
+      buildOptions(doEl, '도 / 광역시 전체', allMerchants, 'regionDo', regionFilter.do);
+
+      const afterDo = regionFilter.do
+        ? allMerchants.filter(m => m.regionDo === regionFilter.do)
+        : allMerchants;
+
+      if (regionFilter.si && !afterDo.some(m => m.regionSi === regionFilter.si)) regionFilter.si = '';
+      buildOptions(siEl, '시 전체', afterDo, 'regionSi', regionFilter.si);
+
+      if (regionFilter.gun && !afterDo.some(m => m.regionGun === regionFilter.gun)) regionFilter.gun = '';
+      buildOptions(gunEl, '군 전체', afterDo, 'regionGun', regionFilter.gun);
+
+      const afterSiGun = afterDo.filter(m => {
+        if (regionFilter.si && m.regionSi !== regionFilter.si) return false;
+        if (regionFilter.gun && m.regionGun !== regionFilter.gun) return false;
+        return true;
+      });
+
+      if (regionFilter.gu && !afterSiGun.some(m => m.regionGu === regionFilter.gu)) regionFilter.gu = '';
+      buildOptions(guEl, '구 전체', afterSiGun, 'regionGu', regionFilter.gu);
+
+      const afterGu = regionFilter.gu
+        ? afterSiGun.filter(m => m.regionGu === regionFilter.gu)
+        : afterSiGun;
+      if (regionFilter.dong && !afterGu.some(m => m.regionDong === regionFilter.dong)) regionFilter.dong = '';
+      buildOptions(dongEl, '동 / 읍 / 면 전체', afterGu, 'regionDong', regionFilter.dong);
+    }
+
+    function onRegionFilterChange(level, value) {
+      regionFilter[level] = value;
+      if (level === 'do') { regionFilter.si = ''; regionFilter.gun = ''; regionFilter.gu = ''; regionFilter.dong = ''; }
+      if (level === 'si') { if (value) regionFilter.gun = ''; regionFilter.gu = ''; regionFilter.dong = ''; }
+      if (level === 'gun') { if (value) regionFilter.si = ''; regionFilter.gu = ''; regionFilter.dong = ''; }
+      if (level === 'gu') { regionFilter.dong = ''; }
+
+      if (value && viewMode === 'hide') {
+        setViewMode('cluster');
+      }
+
+      rebuildRegionDropdowns();
+      renderMapMarkers(true);
+    }
+
+    document.getElementById('filterDo').addEventListener('change', e => onRegionFilterChange('do', e.target.value));
+    document.getElementById('filterSi').addEventListener('change', e => onRegionFilterChange('si', e.target.value));
+    document.getElementById('filterGun').addEventListener('change', e => onRegionFilterChange('gun', e.target.value));
+    document.getElementById('filterGu').addEventListener('change', e => onRegionFilterChange('gu', e.target.value));
+    document.getElementById('filterDong').addEventListener('change', e => onRegionFilterChange('dong', e.target.value));
+
+    document.getElementById('resetRegionFilterBtn').addEventListener('click', () => {
+      regionFilter.do = '';
+      regionFilter.si = '';
+      regionFilter.gun = '';
+      regionFilter.gu = '';
+      regionFilter.dong = '';
+      rebuildRegionDropdowns();
+      renderMapMarkers(true);
+      showToast('지역 필터가 초기화되었습니다.');
+    });
+
+    document.getElementById('addFilteredToSelectedBtn').addEventListener('click', () => {
+      const filtered = getRegionFilteredMerchants();
+      if (filtered.length === 0) {
+        showToast('담을 업체가 없습니다.');
+        return;
+      }
+      if (filtered.length > 50 && !confirm(`현재 필터된 ${filtered.length}개 업체를 모두 방문 리스트에 추가하시겠습니까?`)) {
+        return;
+      }
+      filtered.forEach(m => selectedIds.add(m.id));
+      persistSelected();
+      renderSelectedList();
+      renderMapMarkers(false);
+      showToast(`${filtered.length}개 업체를 방문 리스트에 추가했습니다.`);
+    });
+
+    // =========================================================================
+    // 8. Popup & Map Rendering (클러스터 / 전체 / 도 / 시 / 군 / 구 / 동 / 전부 숨기기)
+    // =========================================================================
+    function getNavUrls(m) {
+      const encName = encodeURIComponent(m.name || '목적지');
+      return {
+        kakao: `https://map.kakao.com/link/to/${encName},${m.lat},${m.lng}`,
+        naver: `https://map.naver.com/p/directions/-/${m.lng},${m.lat},${encName}/-/car`,
+        tmap: `tmap://route?goalname=${encName}&goalx=${m.lng}&goaly=${m.lat}`,
+        roadview: `https://map.kakao.com/link/roadview/${m.lat},${m.lng}`
+      };
+    }
+
+    function buildVanBadgesHtml(m) {
+      const vans = Array.isArray(m.vans) ? m.vans : [];
+      const colors = {
+        NICE: 'background:#dbeafe; color:#1d4ed8;',
+        KICC: 'background:#f3e8ff; color:#7e22ce;',
+        KPN: 'background:#ccfbf1; color:#0f766e;',
+        KIS: 'background:#ffedd5; color:#c2410c;',
+        KFTC: 'background:#dcfce7; color:#15803d;'
+      };
+      const chips = vans.map(v => {
+        const st = colors[v] || 'background:#e5e7eb; color:#374151;';
+        return `<span style="${st} font-size:10px; font-weight:800; padding:1px 6px; border-radius:4px;">${escapeHtml(v)}</span>`;
+      });
+      if (m.tidCount > 0) {
+        chips.push(`<span style="background:#f1f5f9; color:#334155; font-size:10px; font-weight:700; padding:1px 5px; border-radius:4px; border:1px solid #cbd5e1;">TID ${m.tidCount}</span>`);
+      }
+      if (m.bizStatus === '폐업자') {
+        chips.push(`<span style="background:#fee2e2; color:#dc2626; font-size:10px; font-weight:800; padding:1px 5px; border-radius:4px;">폐업</span>`);
+      } else if (m.bizStatus === '휴업자') {
+        chips.push(`<span style="background:#fef3c7; color:#b45309; font-size:10px; font-weight:800; padding:1px 5px; border-radius:4px;">휴업</span>`);
+      }
+      return chips.length ? `<div style="display:flex; flex-wrap:wrap; gap:4px; margin:3px 0 5px;">${chips.join('')}</div>` : '';
+    }
+
+    function buildPopupHtml(m) {
+      const isSel = selectedIds.has(m.id);
+      const regionTag = [
+        m.regionDo,
+        m.regionSi !== m.regionDo ? m.regionSi : '',
+        m.regionGun,
+        m.regionGu,
+        m.regionDong
+      ].filter(x => x && x !== '기타').join(' · ');
+      const nav = getNavUrls(m);
+
+      const c = isSel ? getConstraint(m.id) : null;
+      const wtBadge = (c && c.workType) ? buildWorkBadgeHtml(c.workType) : '';
+      const taskNoteHtml = (c && (c.workType || (c.timeNote && c.timeNote.trim())))
+        ? `<div class="popup-task-box">${wtBadge}<b>업무메모:</b> ${escapeHtml((c.timeNote || '').trim() || '내용 없음')}${buildEquipChipsHtml(c.timeNote || '')}</div>`
+        : '';
+
+      const bizCatStr = [m.bizCategory, m.bizItem].filter(Boolean).join(' / ');
+      const bizStatusStr = [m.bizType, m.bizStatus].filter(Boolean).join(' · ');
+      const installedNames = (m.installedEquipments || []).map(x => x.name || '').join(' ');
+      const companyEquipHtml = buildEquipChipsHtml(`${m.memo || ''} ${installedNames}`);
+      const installedListHtml = (m.installedEquipments && m.installedEquipments.length > 0)
+        ? `<div style="margin-top:4px; padding:5px 6px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:6px; font-size:11px; color:#1e3a8a;"><b>📦 설치장비 (${m.installedEquipments.length}):</b><br>${m.installedEquipments.map(eq => `• ${escapeHtml(eq.name)}${eq.qty > 1 ? ` ×${eq.qty}` : ''}${eq.contract ? ` (${escapeHtml(eq.contract)})` : ''}`).join('<br>')}</div>`
+        : '';
+      const supportHtml = (m.supportHistory && m.supportHistory.length > 0)
+        ? `<div style="margin-top:5px; padding:6px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; font-size:10.5px; color:#334155; max-height:180px; overflow-y:auto;"><b>🛠️ 지원이력 (${m.supportHistory.length}건):</b>${m.supportHistory.map(h => `<div style="margin-top:4px; border-top:1px solid #e2e8f0; padding-top:4px;"><div><b>${escapeHtml(h.date || '')}</b> ${h.type ? `[${escapeHtml(h.type)}] ` : ''}${h.charger ? `(${escapeHtml(h.charger)})` : ''}</div><div style="white-space:pre-wrap; word-break:break-word; margin-top:2px; line-height:1.4;">${escapeHtml(h.summary || '')}</div></div>`).join('')}</div>`
+        : '';
+
+      return `
+        <div class="popup-box">
+          <div class="popup-title">${wtBadge}${escapeHtml(m.name)}</div>
+          ${buildVanBadgesHtml(m)}
+          ${regionTag ? `<div class="popup-region">${escapeHtml(regionTag)}</div>` : ''}
+          <div><b>주소:</b> ${escapeHtml(cleanDisplayAddr(m.address))}</div>
+          ${m.ceo ? `<div><b>대표자:</b> ${escapeHtml(m.ceo)}</div>` : ''}
+          ${m.phone ? `<div><b>연락처:</b> <a href="tel:${escapeHtml(m.phone)}">${escapeHtml(m.phone)}</a></div>` : ''}
+          ${m.bizNo ? `<div><b>사업자번호:</b> ${escapeHtml(m.bizNo)}</div>` : ''}
+          ${bizStatusStr ? `<div><b>구분/상태:</b> ${escapeHtml(bizStatusStr)}</div>` : ''}
+          ${bizCatStr ? `<div><b>업태/종목:</b> ${escapeHtml(bizCatStr)}</div>` : ''}
+          ${m.corpName && m.corpName !== m.name ? `<div><b>법인명:</b> ${escapeHtml(m.corpName)}</div>` : ''}
+          ${m.taxType && !m.taxType.includes('국세청에 등록되지') ? `<div><b>과세유형:</b> ${escapeHtml(m.taxType)}</div>` : ''}
+          ${m.openDate ? `<div><b>개업일:</b> ${escapeHtml(m.openDate)}${m.closeDate ? ` · <span style="color:#dc2626;">폐업: ${escapeHtml(m.closeDate)}</span>` : ''}</div>` : (m.closeDate ? `<div style="color:#dc2626;"><b>폐업일:</b> ${escapeHtml(m.closeDate)}</div>` : '')}
+          ${m.memo ? `<div><b>업체메모:</b> ${escapeHtml(m.memo)}</div>` : ''}
+          ${installedListHtml}
+          ${companyEquipHtml ? `<div style="margin-top:4px;"><span style="font-size:10px; color:#4b5563; font-weight:700;">📷 장비 사진 보기:</span>${companyEquipHtml}</div>` : ''}
+          ${supportHtml}
+          ${taskNoteHtml}
+          <div class="popup-actions">
+            <button class="popup-btn ${isSel ? 'remove' : ''}" onclick="window.toggleSelectMerchant('${encodeURIComponent(m.id)}')">
+              ${isSel ? '방문 리스트에서 제거' : '+ 방문 리스트 추가'}
+            </button>
+          </div>
+          <div class="popup-nav-group">
+            <a class="nav-link-btn nav-kakao" href="${nav.kakao}" target="_blank" rel="noopener">카카오 길찾기</a>
+            <a class="nav-link-btn nav-naver" href="${nav.naver}" target="_blank" rel="noopener">네이버 길찾기</a>
+            <a class="nav-link-btn nav-tmap" href="${nav.tmap}">티맵</a>
+            <a class="nav-link-btn nav-roadview" href="${nav.roadview}" target="_blank" rel="noopener">👁️ 로드뷰</a>
+            <button type="button" class="nav-link-btn nav-sms" onclick="window.openSmsModal('${encodeURIComponent(m.id)}')">💬 문자</button>
+            <button type="button" class="nav-link-btn" style="background:#047857; color:#fff; border:none;" onclick="window.startPickMerchantPin('${encodeURIComponent(m.id)}')">📌 핀이동</button>
+          </div>
+        </div>
+      `;
+    }
+
+    function getRegionFilteredMerchants() {
+      return allMerchants.filter(m => {
+        if (regionFilter.do && m.regionDo !== regionFilter.do) return false;
+        if (regionFilter.si && m.regionSi !== regionFilter.si) return false;
+        if (regionFilter.gun && m.regionGun !== regionFilter.gun) return false;
+        if (regionFilter.gu && m.regionGu !== regionFilter.gu) return false;
+        if (regionFilter.dong && m.regionDong !== regionFilter.dong) return false;
+        return true;
+      });
+    }
+
+    function getFilteredMerchants() {
+      if (onlySelected) {
+        return allMerchants.filter(m => selectedIds.has(m.id));
+      }
+      if (viewMode === 'hide') {
+        return [];
+      }
+      return getRegionFilteredMerchants();
+    }
+
+    function renderRegionGroupMarkers(items, level) {
+      const fieldMap = {
+        do: 'regionDo',
+        si: 'regionSi',
+        gun: 'regionGun',
+        gu: 'regionGu',
+        dong: 'regionDong'
+      };
+      const field = fieldMap[level];
+      const groups = new Map();
+
+      items.forEach(m => {
+        const key = m[field] || '기타';
+        if (level === 'gun' && key === '기타') return;
+        if (!groups.has(key)) {
+          groups.set(key, { name: key, list: [], sumLat: 0, sumLng: 0 });
+        }
+        const g = groups.get(key);
+        g.list.push(m);
+        g.sumLat += m.lat;
+        g.sumLng += m.lng;
+      });
+
+      const coords = [];
+      groups.forEach(g => {
+        const lat = g.sumLat / g.list.length;
+        const lng = g.sumLng / g.list.length;
+        coords.push([lat, lng]);
+
+        const icon = L.divIcon({
+          className: '',
+          html: `<div class="region-pill"><span>${escapeHtml(g.name)}</span><span class="region-pill-cnt">${g.list.length}</span></div>`,
+          iconSize: [null, null]
+        });
+
+        const marker = L.marker([lat, lng], { icon });
+        marker.on('click', () => {
+          // 해당 지역 클릭 시 필터 적용 + 자동 줌인 + 핀 보기 전환
+          onRegionFilterChange(level, g.name);
+          const nextModeMap = { do: 'si', si: 'gu', gun: 'dong', gu: 'dong', dong: 'all' };
+          setViewMode(nextModeMap[level] || 'all');
+          renderMapMarkers(true);
+        });
+        regionGroupLayer.addLayer(marker);
+      });
+
+      regionGroupLayer.addTo(map);
+      return coords;
+    }
+
+    function renderMapMarkers(autoZoom = false) {
+      map.removeLayer(clusterLayer);
+      map.removeLayer(plainLayer);
+      map.removeLayer(regionGroupLayer);
+      clusterLayer.clearLayers();
+      plainLayer.clearLayers();
+      regionGroupLayer.clearLayers();
+      selectedLayer.clearLayers();
+
+      const items = getFilteredMerchants();
+      updateCountBadges(items.length);
+
+      if (onlySelected) {
+        renderSelectedHighlightPins();
+        if (autoZoom && items.length > 0) {
+          fitBoundsToPoints(items.map(m => [m.lat, m.lng]));
+        }
+        return;
+      }
+
+      if (viewMode === 'hide') {
+        return;
+      }
+
+      // 도 / 시 / 군 / 구 / 동 단위 보기 모드
+      if (['do', 'si', 'gun', 'gu', 'dong'].includes(viewMode)) {
+        const coords = renderRegionGroupMarkers(items, viewMode);
+        renderSelectedHighlightPins();
+        if (autoZoom && coords.length > 0) {
+          fitBoundsToPoints(coords);
+        }
+        return;
+      }
+
+      // 클러스터 / 전체 핀 보기 모드
+      const targetLayer = viewMode === 'cluster' ? clusterLayer : plainLayer;
+      const coords = [];
+
+      items.forEach(m => {
+        coords.push([m.lat, m.lng]);
+        if (selectedIds.has(m.id)) return;
+        const marker = L.marker([m.lat, m.lng]);
+        marker.bindPopup(() => buildPopupHtml(m));
+        targetLayer.addLayer(marker);
+      });
+
+      targetLayer.addTo(map);
+      renderSelectedHighlightPins();
+
+      if (autoZoom && coords.length > 0) {
+        fitBoundsToPoints(coords);
+      }
+    }
+
+    function renderSelectedHighlightPins() {
+      selectedLayer.clearLayers();
+      const selectedMerchants = allMerchants.filter(m => selectedIds.has(m.id));
+
+      const orderMap = new Map();
+      if (lastRouteState && lastRouteState.ordered) {
+        lastRouteState.ordered.forEach((m, i) => orderMap.set(m.id, i + 1));
+      }
+
+      const totalStops = (lastRouteState && lastRouteState.ordered) ? lastRouteState.ordered.length : 0;
+      selectedMerchants.forEach(m => {
+        const idx = orderMap.get(m.id);
+        let badgeHtml = `<span class="order-dot selected-only">★</span>`;
+        if (idx) {
+          const st = getLegStyle(idx - 1, totalStops);
+          badgeHtml = `<span class="order-dot" style="background:${st.color}; color:${st.textColor};" title="방문 순서 ${idx}번">${idx}</span>`;
+        }
+
+        const icon = L.divIcon({
+          className: '',
+          html: badgeHtml,
+          iconSize: [24, 24],
+          iconAnchor: [12, 12]
+        });
+
+        const marker = L.marker([m.lat, m.lng], { icon, zIndexOffset: 600 });
+        marker.bindPopup(() => buildPopupHtml(m));
+        selectedLayer.addLayer(marker);
+      });
+    }
+
+    function fitBoundsToPoints(points) {
+      if (!points || points.length === 0) return;
+      if (points.length === 1) {
+        map.setView(points[0], 15);
+      } else {
+        map.fitBounds(L.latLngBounds(points), { padding: [45, 45], maxZoom: 15 });
+      }
+    }
+
+    function setViewMode(mode) {
+      viewMode = mode;
+      document.querySelectorAll('#viewModeButtons button').forEach(b => {
+        b.classList.toggle('active', b.dataset.mode === mode);
+      });
+    }
+
+    document.getElementById('viewModeButtons').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-mode]');
+      if (!btn) return;
+      setViewMode(btn.dataset.mode);
+
+      if (onlySelected && viewMode === 'hide') {
+        onlySelected = false;
+        document.getElementById('onlySelectedToggle').checked = false;
+      }
+      renderMapMarkers(false);
+    });
+
+    // =========================================================================
+    // 9. Selected Merchant Management
+    // =========================================================================
+    function persistSelected() {
+      localStorage.setItem(STORAGE_SELECTED_KEY, JSON.stringify(Array.from(selectedIds)));
+      localStorage.setItem(STORAGE_CONSTRAINTS_KEY, JSON.stringify(visitConstraints));
+    }
+
+    const WORK_TYPES = ['AS', '신규설치', '추가설치', '폐업회수', '기타'];
+
+    function normalizeWorkType(rawWt) {
+      const s = String(rawWt || '').trim();
+      if (!s) return '';
+      if (/AS|A\/S|점검|교체/i.test(s)) return 'AS';
+      if (/신규/.test(s)) return '신규설치';
+      if (/추가/.test(s)) return '추가설치';
+      if (/폐업|회수|철거/.test(s)) return '폐업회수';
+      if (WORK_TYPES.includes(s)) return s;
+      return '기타';
+    }
+
+    function buildWorkBadgeHtml(wt) {
+      if (!wt) return '';
+      const cls = WORK_TYPES.includes(wt) ? `wb-${wt}` : 'wb-기타';
+      return `<span class="work-badge ${cls}">${escapeHtml(wt)}</span>`;
+    }
+
+    function buildWorkTypeOptionsHtml(currentWt) {
+      const opts = [
+        `<option value="" ${!currentWt ? 'selected' : ''}>업무 구분 (선택)</option>`,
+        ...WORK_TYPES.map(wt => `<option value="${wt}" ${currentWt === wt ? 'selected' : ''}>${wt}</option>`)
+      ];
+      return opts.join('');
+    }
+
+    function getConstraint(id) {
+      if (!visitConstraints[id]) {
+        visitConstraints[id] = { fixedOrder: null, workType: '', timeNote: '' };
+      }
+      if (visitConstraints[id].workType === undefined) {
+        visitConstraints[id].workType = '';
+      }
+      return visitConstraints[id];
+    }
+
+    function sanitizeFixedOrders() {
+      const count = allMerchants.filter(m => selectedIds.has(m.id)).length;
+      Object.keys(visitConstraints).forEach(id => {
+        if (!selectedIds.has(id)) {
+          delete visitConstraints[id];
+          return;
+        }
+        const fo = visitConstraints[id].fixedOrder;
+        if (fo != null && (fo < 1 || fo > count)) {
+          visitConstraints[id].fixedOrder = null;
+        }
+      });
+    }
+
+    window.setFixedOrder = function(encodedId, val, autoRecalc = false) {
+      const id = decodeURIComponent(encodedId);
+      const num = val ? parseInt(val, 10) : null;
+      const cur = getConstraint(id);
+
+      if (num != null) {
+        Object.entries(visitConstraints).forEach(([otherId, c]) => {
+          if (otherId !== id && c.fixedOrder === num) {
+            c.fixedOrder = null;
+          }
+        });
+      }
+      cur.fixedOrder = num;
+      persistSelected();
+      renderSelectedList();
+
+      if (autoRecalc && lastRouteState) {
+        calculateOptimalRoute();
+      } else if (lastRouteState) {
+        renderRouteSummaryCard();
+      }
+    };
+
+    window.setWorkType = function(encodedId, val) {
+      const id = decodeURIComponent(encodedId);
+      getConstraint(id).workType = val || '';
+      persistSelected();
+      renderSelectedList();
+      if (lastRouteState) {
+        renderRouteSummaryCard();
+      }
+    };
+
+    window.setTimeNote = function(encodedId, val) {
+      const id = decodeURIComponent(encodedId);
+      getConstraint(id).timeNote = val;
+      persistSelected();
+      if (lastRouteState) {
+        renderRouteSummaryCard();
+      }
+    };
+
+    window.toggleSelectMerchant = function(encodedId) {
+      const id = decodeURIComponent(encodedId);
+      if (selectedIds.has(id)) {
+        selectedIds.delete(id);
+        delete visitConstraints[id];
+      } else {
+        selectedIds.add(id);
+      }
+      sanitizeFixedOrders();
+      persistSelected();
+      renderSelectedList();
+      renderMapMarkers(false);
+      map.closePopup();
+    };
+
+    function buildOrderOptionsHtml(totalCount, currentOrder) {
+      let htmlOpts = `<option value="" ${currentOrder == null ? 'selected' : ''}>순번 자동</option>`;
+      for (let i = 1; i <= totalCount; i++) {
+        htmlOpts += `<option value="${i}" ${currentOrder === i ? 'selected' : ''}>${i}번 고정</option>`;
+      }
+      return htmlOpts;
+    }
+
+    function renderSelectedList() {
+      const container = document.getElementById('selectedList');
+      const countEl = document.getElementById('selectedCount');
+      const items = allMerchants.filter(m => selectedIds.has(m.id));
+      sanitizeFixedOrders();
+      countEl.textContent = items.length;
+
+      if (items.length === 0) {
+        container.innerHTML = '<div class="small-muted">검색하거나 지도 핀을 클릭해 방문할 업체를 추가하세요.</div>';
+        return;
+      }
+
+      container.innerHTML = items.map(m => {
+        const c = getConstraint(m.id);
+        const encId = encodeURIComponent(m.id);
+        const isFixed = c.fixedOrder != null;
+        const wtClass = c.workType ? `wt-${c.workType}` : '';
+        return `
+          <div class="selected-chip ${isFixed ? 'is-fixed' : ''}">
+            <div class="chip-top">
+              <div class="item-info" style="cursor:pointer;" onclick="window.focusMerchant('${encId}')">
+                <div class="item-name">${buildWorkBadgeHtml(c.workType)}${escapeHtml(m.name)}</div>
+                <div class="item-addr">${escapeHtml(cleanDisplayAddr(m.address))}
+                  <span style="display:inline-flex; gap:3px; margin-left:4px;">
+                    <button type="button" onclick="event.stopPropagation(); window.startPickMerchantPin('${encId}')" style="font-size:10px; padding:1px 5px; background:rgba(16,185,129,0.2); border-color:#10b981; color:#6ee7b7;" title="지도 클릭으로 핀 위치 직접 지정">핀이동</button>
+                  </span>
+                </div>
+              </div>
+              <div style="display:flex; align-items:center; gap:3px; flex-shrink:0;">
+                <button type="button" class="chip-sms" onclick="window.openSmsModal('${encId}')" title="방문 안내 문자">💬</button>
+                <button class="chip-del" onclick="window.toggleSelectMerchant('${encId}')" title="제거">✕</button>
+              </div>
+            </div>
+            <div class="chip-controls">
+              <div class="chip-controls-row">
+                <select class="order-select ${isFixed ? 'fixed' : ''}" onchange="window.setFixedOrder('${encId}', this.value, false)" title="방문 순번 고정">
+                  ${buildOrderOptionsHtml(items.length, c.fixedOrder)}
+                </select>
+                <select class="work-type-select ${wtClass}" onchange="window.setWorkType('${encId}', this.value)" title="업무 구분 선택">
+                  ${buildWorkTypeOptionsHtml(c.workType)}
+                </select>
+              </div>
+              <textarea rows="2" class="time-note-input" placeholder="업체별 메모 (예: 커넥트 설치, 12시 이후)" oninput="window.setTimeNote('${encId}', this.value)">${escapeHtml(c.timeNote || '')}</textarea>${buildEquipChipsHtml(c.timeNote || '')}
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function isMobileView() {
+      return window.innerWidth <= 768;
+    }
+
+    function setSidebarOpen(open) {
+      const sb = document.getElementById('sidebar');
+      const bd = document.getElementById('sidebarBackdrop');
+      if (open) {
+        sb.classList.remove('collapsed');
+        if (isMobileView()) bd.classList.add('show');
+      } else {
+        sb.classList.add('collapsed');
+        bd.classList.remove('show');
+      }
+      setTimeout(() => map.invalidateSize(), 230);
+    }
+
+    window.focusMerchant = function(encodedId) {
+      const id = decodeURIComponent(encodedId);
+      const m = allMerchants.find(x => x.id === id);
+      if (m) {
+        map.setView([m.lat, m.lng], 15);
+        if (isMobileView()) setSidebarOpen(false);
+      }
+    };
+
+    document.getElementById('onlySelectedToggle').addEventListener('change', (e) => {
+      onlySelected = e.target.checked;
+      renderMapMarkers(onlySelected);
+    });
+
+    document.getElementById('clearSelectedBtn').addEventListener('click', () => {
+      selectedIds.clear();
+      visitConstraints = {};
+      persistSelected();
+      clearRoute();
+      renderSelectedList();
+      renderMapMarkers(false);
+    });
+
+    document.getElementById('toggleBulkPasteBtn').addEventListener('click', () => {
+      document.getElementById('bulkPasteBox').classList.toggle('open');
+    });
+
+    function cleanAddrForGeocode(addr) {
+      let s = String(addr || '')
+        .replace(/\.{2,}/g, ' ')
+        .replace(/\([^)]*\)/g, ' ')
+        .split(',')[0]
+        .replace(/\s+지하\s*\d*층?.*$/, '')
+        .replace(/\s+\d+층.*$/, '')
+        .replace(/\s+\d+호.*$/, '')
+        .replace(/\s+B\d+.*$/i, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      // 약칭 시/도를 정식 명칭으로 보정 (Nominatim/OSM 한국 도로명 검색 정확도 대폭 향상)
+      const tokens = s.split(' ');
+      if (tokens.length > 0 && SIDO_MAP[tokens[0]]) {
+        tokens[0] = SIDO_MAP[tokens[0]];
+      }
+      return tokens.join(' ').trim();
+    }
+
+    document.getElementById('runBulkPasteBtn').addEventListener('click', async () => {
+      const rawText = document.getElementById('bulkPasteTextarea').value.trim();
+      const assigneeFilter = document.getElementById('bulkAssigneeFilter').value.trim();
+      if (!rawText) {
+        showToast('붙여넣을 업무표 내용을 입력해 주세요.');
+        return;
+      }
+
+      const lines = rawText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      let matchedCnt = 0;
+      let createdCnt = 0;
+      let skippedCnt = 0;
+
+      showToast('업무표를 분석 중입니다...');
+
+      for (const line of lines) {
+        const cols = line.split('\t').map(c => c.trim());
+        if (cols.length < 3) continue;
+        // 헤더 행 건너뛰기
+        if (cols[0] === '날짜' || cols[2] === '상호') continue;
+
+        let assignee = '', storeName = '', workTypeRaw = '', symptom = '', phone = '', address = '';
+        if (cols.length >= 8) {
+          // 날짜 | 담당자 | 상호 | 지역 | 업무구분 | 증상 | 전화번호 | 주소
+          [, assignee, storeName, , workTypeRaw, symptom, phone, address] = cols;
+        } else if (cols.length >= 6) {
+          // 담당자 | 상호 | 업무구분 | 증상 | 전화번호 | 주소
+          [assignee, storeName, workTypeRaw, symptom, phone, address] = cols;
+        } else {
+          // 상호 | 업무구분 | 증상 | 주소
+          [storeName, workTypeRaw, symptom, address] = cols;
+        }
+
+        if (assigneeFilter && assignee && !assignee.includes(assigneeFilter)) {
+          skippedCnt++;
+          continue;
+        }
+
+        const cleanName = String(storeName || '').replace(/\([^)]*\)/g, '').trim();
+        const cleanPhone = String(phone || '').replace(/[^0-9]/g, '');
+
+        // 기존 가맹점에서 전화번호 -> 상호명 -> 주소 순으로 매칭
+        let found = null;
+        if (cleanPhone.length >= 8) {
+          found = allMerchants.find(m => m.phone && m.phone.replace(/[^0-9]/g, '') === cleanPhone);
+        }
+        if (!found && cleanName) {
+          found = allMerchants.find(m => m.name.replace(/\s+/g, '').includes(cleanName.replace(/\s+/g, '')));
+        }
+
+        const wt = normalizeWorkType(workTypeRaw || symptom);
+        const noteText = String(symptom || '').replace(/\s+/g, ' ').trim();
+
+        if (found) {
+          selectedIds.add(found.id);
+          const c = getConstraint(found.id);
+          if (wt) c.workType = wt;
+          if (noteText) c.timeNote = noteText;
+          matchedCnt++;
+        } else if (storeName && address) {
+          const geo = await geocodeAddress(cleanAddrForGeocode(address), storeName).catch(() => null);
+          if (geo) {
+            const newId = `custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+            const parsed = parseKoreanRegion(address);
+            const newMerchant = {
+              id: newId,
+              ceo: '',
+              bizNo: '',
+              name: storeName,
+              address,
+              phone: phone || '',
+              memo: assignee ? `담당: ${assignee}` : '',
+              lat: geo.lat,
+              lng: geo.lng,
+              ...parsed
+            };
+            allMerchants.push(newMerchant);
+            selectedIds.add(newId);
+            const c = getConstraint(newId);
+            if (wt) c.workType = wt;
+            if (noteText) c.timeNote = noteText;
+            createdCnt++;
+          } else {
+            skippedCnt++;
+          }
+        } else {
+          skippedCnt++;
+        }
+      }
+
+      if (createdCnt > 0) {
+        await saveMerchantsToDB(allMerchants).catch(() => {});
+        updateCountBadges();
+        rebuildRegionDropdowns();
+      }
+
+      persistSelected();
+      renderSelectedList();
+      renderMapMarkers(true);
+      document.getElementById('bulkPasteBox').classList.remove('open');
+      document.getElementById('bulkPasteTextarea').value = '';
+      showToast(`등록 완료: 기존 매칭 ${matchedCnt}건, 신규 좌표등록 ${createdCnt}건` + (skippedCnt ? ` (제외 ${skippedCnt}건)` : ''));
+    });
+
+    // Search Box
+    const searchInput = document.getElementById('merchantSearchInput');
+    const searchResultsEl = document.getElementById('searchResults');
+
+    searchInput.addEventListener('input', () => {
+      const q = searchInput.value.trim().toLowerCase();
+      if (!q) {
+        searchResultsEl.classList.remove('open');
+        searchResultsEl.innerHTML = '';
+        return;
+      }
+      const matches = allMerchants.filter(m =>
+        m.name.toLowerCase().includes(q) ||
+        (m.ceo && m.ceo.toLowerCase().includes(q)) ||
+        (m.address && m.address.toLowerCase().includes(q)) ||
+        (m.bizNo && m.bizNo.toLowerCase().includes(q)) ||
+        (m.phone && m.phone.toLowerCase().includes(q))
+      ).slice(0, 30);
+
+      if (matches.length === 0) {
+        searchResultsEl.innerHTML = '<div class="search-item"><span class="small-muted">검색 결과가 없습니다.</span></div>';
+      } else {
+        searchResultsEl.innerHTML = matches.map(m => {
+          const isSel = selectedIds.has(m.id);
+          return `
+            <div class="search-item">
+              <div class="item-info" style="cursor:pointer;" onclick="window.focusMerchant('${encodeURIComponent(m.id)}')">
+                <div class="item-name">${escapeHtml(m.name)}</div>
+                <div class="item-addr">${escapeHtml(m.address || '주소 정보 없음')}</div>
+              </div>
+              <button onclick="window.toggleSelectMerchant('${encodeURIComponent(m.id)}')" style="font-size:11px; padding:3px 7px; ${isSel ? 'background:#ef4444;border-color:#ef4444;' : 'background:#2563eb;border-color:#2563eb;'}">
+                ${isSel ? '제거' : '+추가'}
+              </button>
+            </div>
+          `;
+        }).join('');
+      }
+      searchResultsEl.classList.add('open');
+    });
+
+    // =========================================================================
+    // 10. Origin Setup (Default: 경기도 김포시 태장로 755)
+    // =========================================================================
+    function saveOrigin() {
+      localStorage.setItem(STORAGE_ORIGIN_KEY, JSON.stringify(origin));
+    }
+
+    function renderOriginUI() {
+      document.getElementById('officeAddrInput').value = origin.address || '';
+      document.getElementById('officeCoordText').textContent = origin.lat != null
+        ? `좌표: ${origin.lat.toFixed(5)}, ${origin.lng.toFixed(5)}`
+        : '미설정 (주소 검색 또는 지도 클릭)';
+    }
+
+    function renderOriginMarker() {
+      originLayer.clearLayers();
+      if (origin.lat != null) {
+        const icon = L.divIcon({
+          className: '',
+          html: '<div class="origin-pin">출발</div>',
+          iconSize: [36, 36],
+          iconAnchor: [18, 18]
+        });
+        L.marker([origin.lat, origin.lng], { icon, zIndexOffset: 900 })
+          .bindPopup(`<b>🏢 출발지</b><br>${escapeHtml(origin.address || '지도 지정 위치')}`)
+          .addTo(originLayer);
+      }
+    }
+
+    const KAKAO_KEY_STORAGE = 'sidenote_kakao_rest_key';
+    let serverKakaoReady = false;
+
+    function getLocalKakaoKey() {
+      try { return (localStorage.getItem(KAKAO_KEY_STORAGE) || '').trim(); } catch { return ''; }
+    }
+
+    function refreshKakaoKeyBtn() {
+      const btn = document.getElementById('kakaoKeyBtn');
+      if (!btn) return;
+      const active = serverKakaoReady || Boolean(getLocalKakaoKey());
+      if (active) {
+        btn.textContent = '✓ 카카오 정밀ON';
+        btn.style.background = 'rgba(34,197,94,0.22)';
+        btn.style.borderColor = '#22c55e';
+        btn.style.color = '#86efac';
+      } else {
+        btn.textContent = '🔑 카카오 정밀키';
+        btn.style.background = 'rgba(250,204,21,0.18)';
+        btn.style.borderColor = '#facc15';
+        btn.style.color = '#fde047';
+      }
+    }
+
+    fetch('/api/geocode?status=1')
+      .then(r => r.ok ? r.json() : null)
+      .then(d => {
+        if (d && d.kakaoConfigured) serverKakaoReady = true;
+        refreshKakaoKeyBtn();
+      })
+      .catch(() => refreshKakaoKeyBtn());
+
+    document.getElementById('kakaoKeyBtn')?.addEventListener('click', () => {
+      const cur = getLocalKakaoKey();
+      const msg = serverKakaoReady
+        ? 'Vercel 서버에 카카오 REST API 키가 이미 연결되어 있습니다.\n(별도 키로 덮어쓰려면 입력, 취소는 Cancel)'
+        : '카카오 디벨로퍼스(developers.kakao.com)에서 발급한 무료 REST API 키를 입력하세요.\n입력 즉시 지번·도로명·상호 100% 건물 정밀 핀으로 동작합니다.\n(비우고 확인하면 해제)';
+      const val = prompt(msg, cur);
+      if (val === null) return;
+      const trimmed = val.trim();
+      if (trimmed) {
+        localStorage.setItem(KAKAO_KEY_STORAGE, trimmed);
+        geocodeMemoryCache.clear();
+        showToast('✓ 카카오 정밀좌표 키가 저장되었습니다! [추정좌표 일괄보정]을 눌러보세요.');
+      } else {
+        localStorage.removeItem(KAKAO_KEY_STORAGE);
+        showToast('로컬 카카오 키가 해제되었습니다.');
+      }
+      refreshKakaoKeyBtn();
+    });
+
+    async function applyHaramDashboardCoords(saveToSupabase = false) {
+      let arr = [];
+      for (const url of ['/api/haram-coords', 'https://haram-store-dashboard.vercel.app/merchants.json', './merchants.json']) {
+        try {
+          const res = await fetch(url, { cache: 'no-store' });
+          if (!res.ok) continue;
+          const json = await res.json();
+          const list = Array.isArray(json) ? json : (json.merchants || json.data || json.items || []);
+          if (list.length > 0) {
+            arr = list;
+            break;
+          }
+        } catch (e) {
+          // try next source
+        }
+      }
+      if (arr.length === 0) {
+        if (saveToSupabase) showToast('기존 지도(haram-store-dashboard) 좌표를 불러오지 못했습니다.');
+        return 0;
+      }
+
+      if (allMerchants.length === 0) {
+        const cnt = upsertMerchants(arr);
+        await saveMerchantsToDB(allMerchants);
+        showToast(`기존 지도 좌표 로드 완료 (${cnt}곳)`);
+        return cnt;
+      }
+
+      const byBiz = new Map();
+      const byName = new Map();
+      for (const item of arr) {
+        const lat = Number(item.lat);
+        const lng = Number(item.lng);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+        const biz = String(item.bizNo || item.biz_no || '').replace(/[^0-9]/g, '');
+        const nm = String(item.name || '').trim().toLowerCase();
+        if (biz) byBiz.set(biz, item);
+        if (nm) byName.set(nm, item);
+      }
+
+      let updated = 0;
+      const dbUpdates = [];
+      for (const m of allMerchants) {
+        const biz = String(m.bizNo || '').replace(/[^0-9]/g, '');
+        const nm = String(m.name || '').trim().toLowerCase();
+        const src = (biz && byBiz.get(biz)) || (nm && byName.get(nm));
+        if (!src) continue;
+        const lat = Number(src.lat);
+        const lng = Number(src.lng);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+        m.lat = lat;
+        m.lng = lng;
+        m.isPrecise = src.isPrecise === true || src.is_precise === true;
+        updated++;
+        if (saveToSupabase && m.dbId) {
+          dbUpdates.push(m);
+        }
+      }
+
+      if (updated > 0) {
+        await saveMerchantsToDB(allMerchants).catch(() => {});
+      }
+
+      if (saveToSupabase && dbUpdates.length > 0) {
+        const session = getSideNoteSession();
+        if (!session || !session.access_token) {
+          showToast(`지도 화면 ${updated}곳 좌표 복원 완료! (DB 영구 저장은 SideNote 로그인 후 다시 눌러주세요)`);
+        } else {
+          const BATCH = 25;
+          for (let i = 0; i < dbUpdates.length; i += BATCH) {
+            showToast(`기존 지도 좌표 DB 영구 반영 중... (${Math.min(i + BATCH, dbUpdates.length)}/${dbUpdates.length})`);
+            await Promise.all(
+              dbUpdates.slice(i, i + BATCH).map((m) =>
+                fetch(`${SUPABASE_URL}/rest/v1/companies?id=eq.${encodeURIComponent(m.dbId)}`, {
+                  method: 'PATCH',
+                  headers: {
+                    'apikey': SUPABASE_ANON_KEY,
+                    'Authorization': `Bearer ${session.access_token}`,
+                    'Content-Type': 'application/json',
+                    'Prefer': 'return=minimal'
+                  },
+                  body: JSON.stringify({ lat: m.lat, lng: m.lng, is_precise: m.isPrecise })
+                }).catch(() => {})
+              )
+            );
+          }
+          showToast(`✅ 기존 지도(haram-store-dashboard) 좌표 ${dbUpdates.length}곳 DB 영구 반영 완료!`);
+        }
+      } else if (updated > 0 && !saveToSupabase) {
+        console.log(`haram-store-dashboard 원본 좌표 ${updated}곳 자동 적용`);
+      }
+
+      return updated;
+    }
+
+    document.getElementById('syncHaramCoordsBtn')?.addEventListener('click', async () => {
+      showToast('기존 지도(haram-store-dashboard) 좌표 불러오는 중...');
+      const cnt = await applyHaramDashboardCoords(true);
+      if (cnt > 0) {
+        renderSelectedList();
+        renderMapMarkers(false);
+        if (lastRouteState) calculateOptimalRoute();
+      }
+    });
+
+    document.getElementById('batchFixCoordsBtn')?.addEventListener('click', async () => {
+      const hasKakao = serverKakaoReady || Boolean(getLocalKakaoKey());
+      const targets = allMerchants.filter(m => selectedIds.has(m.id) && !m.isPrecise && m.address);
+      if (targets.length === 0) {
+        showToast('현재 방문 리스트에 보정할 추정좌표 업체가 없습니다.');
+        return;
+      }
+      if (!hasKakao) {
+        showToast('⚠️ 카카오 정밀키가 미연결 상태라 동(洞) 단위까지만 보정됩니다. [🔑 카카오 정밀키] 연결을 권장합니다.');
+      }
+      const fixed = await refineSelectedApproximateMerchants();
+      if (fixed > 0 && lastRouteState) calculateOptimalRoute();
+    });
+
+    async function queryNominatimOnce(q) {
+      const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=kr&q=${encodeURIComponent(q)}`;
+      const res = await fetch(url, { headers: { 'Accept-Language': 'ko' } });
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (!data || data.length === 0) return null;
+      return {
+        lat: parseFloat(data[0].lat),
+        lng: parseFloat(data[0].lon),
+        displayName: data[0].display_name
+      };
+    }
+
+    async function geocodeAddress(query, storeName = '') {
+      const cleaned = cleanAddrForGeocode(query);
+      if (!cleaned) return null;
+      const cacheKey = `${cleaned}|${storeName || ''}`;
+      if (geocodeMemoryCache.has(cacheKey)) {
+        return geocodeMemoryCache.get(cacheKey);
+      }
+
+      // 1순위: Vercel /api/geocode (카카오 로컬 API 최우선 -> Nominatim 다단계 + 동 단위 폴백)
+      try {
+        const headers = {};
+        const localKey = getLocalKakaoKey();
+        if (localKey) headers['x-kakao-key'] = localKey;
+        const apiUrl = `/api/geocode?q=${encodeURIComponent(cleaned)}${storeName ? `&name=${encodeURIComponent(storeName)}` : ''}`;
+        const res = await fetch(apiUrl, { headers });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && Number.isFinite(data.lat) && Number.isFinite(data.lng)) {
+            geocodeMemoryCache.set(cacheKey, data);
+            return data;
+          }
+        }
+      } catch (e) {
+        // 로컬 file:// 또는 오프라인 시 브라우저 직접 폴백
+      }
+
+      // 2순위: 브라우저 직접 Nominatim 다단계 (전체 -> 도로명+번호 -> 도로명 -> 동/읍/면/리)
+      let hit = await queryNominatimOnce(cleaned).catch(() => null);
+      let precision = 'building';
+
+      if (!hit) {
+        const roadMatch = cleaned.match(/^(.+?(?:로|길)\s*\d+(?:-\d+)?)/);
+        if (roadMatch && roadMatch[1] !== cleaned) {
+          hit = await queryNominatimOnce(roadMatch[1]).catch(() => null);
+        }
+      }
+      if (!hit) {
+        const streetOnly = cleaned.match(/^(.+?(?:로|길))/);
+        if (streetOnly && streetOnly[1] !== cleaned) {
+          hit = await queryNominatimOnce(streetOnly[1]).catch(() => null);
+          precision = 'street';
+        }
+      }
+      if (!hit) {
+        const dongMatch = cleaned.match(/^(.+?(?:동|읍|면|리|가))(?:\s|$)/);
+        if (dongMatch && dongMatch[1] !== cleaned) {
+          hit = await queryNominatimOnce(dongMatch[1]).catch(() => null);
+          precision = 'dong';
+        }
+      }
+
+      if (hit) {
+        const result = { ...hit, source: 'nominatim_client', precision };
+        geocodeMemoryCache.set(cacheKey, result);
+        return result;
+      }
+      return null;
+    }
+
+    async function persistMerchantCoordsToSupabase(m) {
+      if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return;
+      const session = getSideNoteSession();
+      if (!session || !session.access_token) return;
+      try {
+        const bizDigits = String(m.bizNo || '').replace(/[^0-9]/g, '');
+        const filter = m.dbId
+          ? `id=eq.${encodeURIComponent(m.dbId)}`
+          : (bizDigits ? `biz_no=ilike.*${encodeURIComponent(bizDigits)}*` : null);
+        if (!filter) return;
+        await fetch(`${SUPABASE_URL}/rest/v1/companies?${filter}`, {
+          method: 'PATCH',
+          headers: {
+            'apikey': SUPABASE_ANON_KEY,
+            'Authorization': `Bearer ${session.access_token}`,
+            'Content-Type': 'application/json',
+            'Prefer': 'return=minimal'
+          },
+          body: JSON.stringify({
+            lat: m.lat,
+            lng: m.lng,
+            is_precise: true
+          })
+        });
+      } catch (e) {
+        console.warn('좌표 DB 저장 생략:', e);
+      }
+    }
+
+    async function refineMerchantLocation(m, silent = false) {
+      if (!m || !m.address) return false;
+      const cleaned = cleanAddrForGeocode(m.address);
+      if (!cleaned) return false;
+      const cacheKey = `${cleaned}|${m.name || ''}`;
+      const wasCached = geocodeMemoryCache.has(cacheKey);
+      const found = await geocodeAddress(cleaned, m.name).catch(() => null);
+      if (!found) {
+        if (!silent) showToast(`"${m.name}" 주소를 찾지 못했습니다. [🔑 카카오 정밀키] 연결 또는 [핀 이동]을 이용해 주세요.`);
+        return false;
+      }
+      const isBuildingExact = found.precision === 'building' || (found.source && found.source.startsWith('kakao'));
+      // 같은 기본 주소를 가진 모든 가맹점을 한 번에 동일 좌표로 정렬
+      const sameAddrTargets = allMerchants.filter(x => x.id === m.id || (x.address && cleanAddrForGeocode(x.address) === cleaned));
+      for (const t of sameAddrTargets) {
+        t.lat = found.lat;
+        t.lng = found.lng;
+        t.isPrecise = isBuildingExact;
+        if (isBuildingExact) {
+          persistMerchantCoordsToSupabase(t);
+        }
+      }
+      await saveMerchantsToDB(sameAddrTargets).catch(() => {});
+      if (!wasCached) {
+        await new Promise(r => setTimeout(r, 350));
+      }
+      return true;
+    }
+
+    async function refineSelectedApproximateMerchants() {
+      const targets = allMerchants.filter(m => selectedIds.has(m.id) && !m.isPrecise && m.address);
+      if (targets.length === 0) return 0;
+      showToast(`⚠️ 추정좌표 ${targets.length}곳 실제 주소 위치로 자동 보정 중...`);
+      let fixed = 0;
+      for (const m of targets) {
+        if (m.isPrecise) continue; // 같은 주소 묶음으로 이미 보정됨
+        const ok = await refineMerchantLocation(m, true);
+        if (ok) fixed++;
+      }
+      if (fixed > 0) {
+        renderSelectedList();
+        renderMapMarkers(false);
+        showToast(`📍 ${fixed}곳 주소를 실제 도로명 위치로 보정 및 저장했습니다!`);
+      }
+      return fixed;
+    }
+
+    window.regeocodeMerchant = async function(encodedId) {
+      const id = decodeURIComponent(encodedId);
+      const m = allMerchants.find(x => x.id === id);
+      if (!m) return;
+      showToast(`"${m.name}" 주소 위치 재검색 중...`);
+      const ok = await refineMerchantLocation(m, false);
+      if (ok) {
+        renderSelectedList();
+        renderMapMarkers(false);
+        map.setView([m.lat, m.lng], 16);
+        showToast(`📍 "${m.name}" 위치 보정 완료!`);
+        if (lastRouteState) calculateOptimalRoute();
+      }
+    };
+
+    window.startPickMerchantPin = function(encodedId) {
+      const id = decodeURIComponent(encodedId);
+      const m = allMerchants.find(x => x.id === id);
+      if (!m) return;
+      pickingOrigin = false;
+      pickingMerchantId = id;
+      const banner = document.getElementById('mapPickBanner');
+      banner.textContent = `📍 "${m.name}"의 정확한 위치를 지도에서 클릭하세요 (취소: ESC)`;
+      banner.classList.add('show');
+      document.getElementById('map').style.cursor = 'crosshair';
+      if (isMobileView()) setSidebarOpen(false);
+    };
+
+    async function handleOriginSearch() {
+      const q = document.getElementById('officeAddrInput').value.trim();
+      if (!q) {
+        showToast('주소를 입력해 주세요.');
+        return;
+      }
+      showToast('주소를 검색 중입니다...');
+      try {
+        const found = await geocodeAddress(q);
+        if (!found) {
+          showToast('주소를 찾지 못했습니다. [지도 클릭]으로 지정해 보세요.');
+          return;
+        }
+        origin = {
+          address: q,
+          lat: found.lat,
+          lng: found.lng,
+          needsGeocode: false
+        };
+        saveOrigin();
+        renderOriginUI();
+        renderOriginMarker();
+        map.setView([found.lat, found.lng], 15);
+        showToast('출발지가 저장되었습니다.');
+      } catch (err) {
+        showToast('주소 검색 중 오류가 발생했습니다.');
+      }
+    }
+
+    document.getElementById('searchOfficeBtn').addEventListener('click', handleOriginSearch);
+    document.getElementById('officeAddrInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') handleOriginSearch();
+    });
+
+    document.getElementById('resetOfficeDefaultBtn').addEventListener('click', async () => {
+      origin = { ...DEFAULT_ORIGIN };
+      saveOrigin();
+      renderOriginUI();
+      renderOriginMarker();
+      const found = await geocodeAddress(DEFAULT_ORIGIN.address).catch(() => null);
+      if (found) {
+        origin.lat = found.lat;
+        origin.lng = found.lng;
+        origin.needsGeocode = false;
+        saveOrigin();
+        renderOriginUI();
+        renderOriginMarker();
+      }
+      map.setView([origin.lat, origin.lng], 15);
+      showToast('출발지가 기본 주소(김포시 태장로 755)로 복원되었습니다.');
+    });
+
+    function startMapPick() {
+      pickingOrigin = true;
+      document.getElementById('mapPickBanner').classList.add('show');
+    }
+
+    function stopMapPick() {
+      pickingOrigin = false;
+      pickingMerchantId = null;
+      const banner = document.getElementById('mapPickBanner');
+      banner.textContent = '지도를 클릭해 출발 위치를 지정하세요 (취소: ESC)';
+      banner.classList.remove('show');
+      document.getElementById('map').style.cursor = '';
+    }
+
+    document.getElementById('pickOfficeMapBtn').addEventListener('click', startMapPick);
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && (pickingOrigin || pickingMerchantId)) stopMapPick();
+    });
+
+    map.on('click', async (e) => {
+      if (pickingMerchantId) {
+        const m = allMerchants.find(x => x.id === pickingMerchantId);
+        if (m) {
+          m.lat = Number(e.latlng.lat.toFixed(6));
+          m.lng = Number(e.latlng.lng.toFixed(6));
+          m.isPrecise = true;
+          await saveMerchantsToDB([m]).catch(() => {});
+          persistMerchantCoordsToSupabase(m);
+          renderSelectedList();
+          renderMapMarkers(false);
+          showToast(`📍 "${m.name}" 핀 위치가 저장되었습니다.`);
+          if (lastRouteState) calculateOptimalRoute();
+        }
+        stopMapPick();
+        return;
+      }
+      if (!pickingOrigin) return;
+      const inputVal = document.getElementById('officeAddrInput').value.trim();
+      origin = {
+        address: inputVal || '출발지 (지도 지정)',
+        lat: e.latlng.lat,
+        lng: e.latlng.lng,
+        needsGeocode: false
+      };
+      saveOrigin();
+      renderOriginUI();
+      renderOriginMarker();
+      stopMapPick();
+      showToast('출발지 좌표가 저장되었습니다.');
+    });
+
+    // =========================================================================
+    // 11. Optimal Route Calculation (Nearest Neighbor + 2-opt)
+    // =========================================================================
+    function haversineKm(lat1, lng1, lat2, lng2) {
+      const R = 6371;
+      const toRad = d => d * Math.PI / 180;
+      const dLat = toRad(lat2 - lat1);
+      const dLng = toRad(lng2 - lng1);
+      const a = Math.sin(dLat / 2) ** 2 +
+        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function totalRoundTripDist(startPt, list) {
+      if (list.length === 0) return 0;
+      let sum = 0;
+      let prev = startPt;
+      for (const p of list) {
+        sum += haversineKm(prev.lat, prev.lng, p.lat, p.lng);
+        prev = p;
+      }
+      // 마지막 업체 -> 출발지 복귀 거리 포함
+      sum += haversineKm(prev.lat, prev.lng, startPt.lat, startPt.lng);
+      return sum;
+    }
+
+    function solveOptimalOrder(startPt, targets) {
+      const n = targets.length;
+      if (n <= 1) return [...targets];
+
+      const slots = new Array(n).fill(null);
+      const fixedIndices = new Set();
+      const freeTargets = [];
+
+      // 1) 고정 순번 먼저 배치
+      targets.forEach(m => {
+        const fo = getConstraint(m.id).fixedOrder;
+        if (fo != null && fo >= 1 && fo <= n && slots[fo - 1] === null) {
+          slots[fo - 1] = m;
+          fixedIndices.add(fo - 1);
+        } else {
+          freeTargets.push(m);
+        }
+      });
+
+      // 2) 빈 슬롯을 앞뒤 지점 기준 최근접으로 초기 채우기
+      const unplaced = [...freeTargets];
+      for (let i = 0; i < n; i++) {
+        if (slots[i] !== null) continue;
+        const prevPt = i === 0 ? startPt : slots[i - 1];
+        // 다음 고정 지점(없으면 복귀 출발지)을 참고
+        let nextAnchor = startPt;
+        for (let k = i + 1; k < n; k++) {
+          if (slots[k] !== null) {
+            nextAnchor = slots[k];
+            break;
+          }
+        }
+        let bestIdx = 0;
+        let bestScore = Infinity;
+        for (let u = 0; u < unplaced.length; u++) {
+          const cand = unplaced[u];
+          const dPrev = haversineKm(prevPt.lat, prevPt.lng, cand.lat, cand.lng);
+          const dNext = haversineKm(cand.lat, cand.lng, nextAnchor.lat, nextAnchor.lng);
+          const score = dPrev + dNext * 0.25;
+          if (score < bestScore) {
+            bestScore = score;
+            bestIdx = u;
+          }
+        }
+        slots[i] = unplaced.splice(bestIdx, 1)[0];
+      }
+
+      // 3) 고정되지 않은 슬롯끼리 Swap + 2-opt로 왕복(복귀 포함) 최단 경로 최적화
+      const freeIndices = [];
+      for (let i = 0; i < n; i++) {
+        if (!fixedIndices.has(i)) freeIndices.push(i);
+      }
+
+      if (freeIndices.length >= 2) {
+        let improved = true;
+        let iter = 0;
+        while (improved && iter < 150) {
+          improved = false;
+          iter++;
+
+          // 3-a) 자유 슬롯 2개 교환 (Swap)
+          for (let a = 0; a < freeIndices.length - 1; a++) {
+            for (let b = a + 1; b < freeIndices.length; b++) {
+              const i = freeIndices[a];
+              const j = freeIndices[b];
+              const before = totalRoundTripDist(startPt, slots);
+              [slots[i], slots[j]] = [slots[j], slots[i]];
+              const after = totalRoundTripDist(startPt, slots);
+              if (after + 0.001 < before) {
+                improved = true;
+              } else {
+                [slots[i], slots[j]] = [slots[j], slots[i]];
+              }
+            }
+          }
+
+          // 3-b) 구간 내 모든 슬롯이 자유 슬롯일 때 2-opt 역순 뒤집기
+          for (let i = 0; i < n - 1; i++) {
+            for (let j = i + 1; j < n; j++) {
+              let allFree = true;
+              for (let k = i; k <= j; k++) {
+                if (fixedIndices.has(k)) { allFree = false; break; }
+              }
+              if (!allFree) continue;
+              const candidate = [
+                ...slots.slice(0, i),
+                ...slots.slice(i, j + 1).reverse(),
+                ...slots.slice(j + 1)
+              ];
+              if (totalRoundTripDist(startPt, candidate) + 0.001 < totalRoundTripDist(startPt, slots)) {
+                for (let k = 0; k < n; k++) slots[k] = candidate[k];
+                improved = true;
+              }
+            }
+          }
+        }
+      }
+
+      return slots;
+    }
+
+    const LEG_PALETTE = [
+      { color: '#2563eb', textColor: '#ffffff', name: '파랑' },
+      { color: '#ef4444', textColor: '#ffffff', name: '빨강' },
+      { color: '#10b981', textColor: '#ffffff', name: '초록' },
+      { color: '#f59e0b', textColor: '#111827', name: '주황' },
+      { color: '#06b6d4', textColor: '#111827', name: '청록' },
+      { color: '#ec4899', textColor: '#ffffff', name: '핑크' },
+      { color: '#84cc16', textColor: '#111827', name: '연두' },
+      { color: '#f97316', textColor: '#ffffff', name: '다홍' },
+      { color: '#14b8a6', textColor: '#ffffff', name: '민트' },
+      { color: '#eab308', textColor: '#111827', name: '노랑' }
+    ];
+
+    function getLegStyle(legIdx, totalStops) {
+      // 마지막 복귀 구간은 보라색 점선으로 구분
+      if (totalStops > 0 && legIdx === totalStops) {
+        return {
+          color: '#a855f7',
+          textColor: '#ffffff',
+          dashed: true,
+          dashArray: '10, 7',
+          name: '보라(복귀)'
+        };
+      }
+      const p = LEG_PALETTE[legIdx % LEG_PALETTE.length];
+      return {
+        color: p.color,
+        textColor: p.textColor,
+        dashed: false,
+        dashArray: null,
+        name: p.name
+      };
+    }
+
+    function buildStraightLegs(points) {
+      const legs = [];
+      for (let i = 0; i < points.length - 1; i++) {
+        const d = haversineKm(points[i].lat, points[i].lng, points[i + 1].lat, points[i + 1].lng);
+        legs.push({
+          distanceKm: d,
+          durationMin: Math.max(1, Math.round((d / 35) * 60)),
+          latlngs: [
+            [points[i].lat, points[i].lng],
+            [points[i + 1].lat, points[i + 1].lng]
+          ]
+        });
+      }
+      return legs;
+    }
+
+    function cleanDisplayAddr(addr) {
+      return String(addr || '주소 정보 없음').replace(/\s*\.{2,}\s*$/, '').trim();
+    }
+
+    function extractLegLatLngs(leg, fallbackFrom, fallbackTo) {
+      const coords = [];
+      if (leg && Array.isArray(leg.steps)) {
+        leg.steps.forEach(step => {
+          const stepCoords = step && step.geometry && Array.isArray(step.geometry.coordinates)
+            ? step.geometry.coordinates
+            : [];
+          stepCoords.forEach(([lng, lat]) => {
+            const last = coords[coords.length - 1];
+            if (!last || last[0] !== lat || last[1] !== lng) {
+              coords.push([lat, lng]);
+            }
+          });
+        });
+      }
+      if (coords.length >= 2) return coords;
+      return [
+        [fallbackFrom.lat, fallbackFrom.lng],
+        [fallbackTo.lat, fallbackTo.lng]
+      ];
+    }
+
+    async function fetchRoadGeometry(points) {
+      const coordStr = points.map(p => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
+      const url = `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=geojson&steps=true`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      try {
+        const res = await fetch(url, { signal: controller.signal });
+        clearTimeout(timer);
+        if (!res.ok) throw new Error('경로 응답 오류');
+        const data = await res.json();
+        if (!data.routes || data.routes.length === 0) throw new Error('경로 없음');
+        const r = data.routes[0];
+        const legs = Array.isArray(r.legs) && r.legs.length === points.length - 1
+          ? r.legs.map((leg, i) => ({
+              distanceKm: (leg.distance || 0) / 1000,
+              durationMin: Math.max(1, Math.round((leg.duration || 0) / 60)),
+              latlngs: extractLegLatLngs(leg, points[i], points[i + 1])
+            }))
+          : buildStraightLegs(points);
+        return {
+          latlngs: r.geometry.coordinates.map(([lng, lat]) => [lat, lng]),
+          distanceKm: r.distance / 1000,
+          durationMin: Math.max(1, Math.round(r.duration / 60)),
+          legs,
+          usedFallback: false
+        };
+      } catch (e) {
+        clearTimeout(timer);
+        const legs = buildStraightLegs(points);
+        const dist = legs.reduce((acc, l) => acc + l.distanceKm, 0);
+        const dur = legs.reduce((acc, l) => acc + l.durationMin, 0);
+        return {
+          latlngs: points.map(p => [p.lat, p.lng]),
+          distanceKm: dist,
+          durationMin: dur,
+          legs,
+          usedFallback: true
+        };
+      }
+    }
+
+    function clearRoute() {
+      routeLayer.clearLayers();
+      lastRouteState = null;
+      document.getElementById('routeResultArea').innerHTML =
+        '<div class="small-muted">업체를 1개 이상 선택하고 [최적 경로 짜기]를 누르면 최적 방문 순서와 경로가 표시됩니다.</div>';
+      renderSelectedHighlightPins();
+    }
+
+    async function calculateOptimalRoute() {
+      // 자동 Nominatim 덮어쓰기 비활성화 (haram-store-dashboard 원본 좌표 보존)
+      const targets = allMerchants.filter(m => selectedIds.has(m.id));
+      if (targets.length === 0) {
+        showToast('먼저 방문할 업체를 1개 이상 선택해 주세요.');
+        return;
+      }
+
+      if (origin.lat == null || origin.lng == null) {
+        showToast('출발지를 먼저 설정해 주세요.');
+        return;
+      }
+
+      const routeType = document.getElementById('routeTypeSelect').value;
+      showToast('최적 경로를 계산 중입니다...');
+
+      routeLayer.clearLayers();
+      lastRouteState = null;
+
+      const ordered = solveOptimalOrder(origin, targets);
+      // 마지막 복귀를 출발위치로 무조건 포함
+      const seqPoints = [origin, ...ordered, origin];
+
+      let geom;
+      if (routeType === 'road') {
+        geom = await fetchRoadGeometry(seqPoints);
+      } else {
+        const legs = buildStraightLegs(seqPoints);
+        const dist = legs.reduce((acc, l) => acc + l.distanceKm, 0);
+        const dur = legs.reduce((acc, l) => acc + l.durationMin, 0);
+        geom = {
+          latlngs: seqPoints.map(p => [p.lat, p.lng]),
+          distanceKm: dist,
+          durationMin: dur,
+          legs,
+          usedFallback: false
+        };
+      }
+
+      lastRouteState = {
+        ordered,
+        distanceKm: geom.distanceKm,
+        durationMin: geom.durationMin,
+        legs: geom.legs,
+        usedFallback: geom.usedFallback,
+        latlngs: geom.latlngs
+      };
+
+      const totalStops = ordered.length;
+      const stepLabels = ['출발', ...ordered.map((m, idx) => `${idx + 1}. ${m.name}`), '출발지 복귀'];
+
+      geom.legs.forEach((leg, idx) => {
+        const st = getLegStyle(idx, totalStops);
+        const segCoords = leg.latlngs || [
+          [seqPoints[idx].lat, seqPoints[idx].lng],
+          [seqPoints[idx + 1].lat, seqPoints[idx + 1].lng]
+        ];
+
+        // 겹치는 도로에서도 색상이 선명히 보이도록 어두운 테두리 선을 먼저 깔아줌
+        L.polyline(segCoords, {
+          color: '#0f172a',
+          weight: 7.5,
+          opacity: 0.45,
+          dashArray: st.dashArray
+        }).addTo(routeLayer);
+
+        const poly = L.polyline(segCoords, {
+          color: st.color,
+          weight: 4.5,
+          opacity: 0.95,
+          dashArray: st.dashArray
+        }).addTo(routeLayer);
+
+        const titlePrefix = idx === totalStops ? '🏁 복귀' : `구간 ${idx + 1}`;
+        poly.bindTooltip(
+          `<b>${titlePrefix}</b>: ${escapeHtml(stepLabels[idx])} → ${escapeHtml(stepLabels[idx + 1])}<br>${leg.distanceKm.toFixed(1)}km · 약 ${leg.durationMin}분`,
+          { sticky: true }
+        );
+      });
+
+      renderOriginMarker();
+      renderSelectedHighlightPins();
+      renderRouteSummaryCard();
+      fitBoundsToPoints(seqPoints.map(p => [p.lat, p.lng]));
+      showToast('최적 경로 계산이 완료되었습니다.');
+    }
+
+    function renderRouteSummaryCard() {
+      const area = document.getElementById('routeResultArea');
+      if (!lastRouteState) {
+        area.innerHTML = '<div class="small-muted">표시할 경로가 없습니다.</div>';
+        return;
+      }
+
+      const fallbackNote = lastRouteState.usedFallback ? ' · 직선 대체' : '';
+      const legs = lastRouteState.legs || [];
+      const totalN = lastRouteState.ordered.length;
+
+      const listHtml = lastRouteState.ordered.map((m, i) => {
+        const leg = legs[i];
+        const st = getLegStyle(i, totalN);
+        const legHtml = leg
+          ? `<li class="route-leg-row" style="color:${st.color};"><span class="leg-line-sample" style="border-top-color:${st.color}; border-top-style:${st.dashed ? 'dashed' : 'solid'};"></span>↓ ${leg.distanceKm.toFixed(1)}km · 약 ${leg.durationMin}분</li>`
+          : '';
+        const c = getConstraint(m.id);
+        const encId = encodeURIComponent(m.id);
+        const isFixed = c.fixedOrder != null;
+        const wtBadge = c.workType ? buildWorkBadgeHtml(c.workType) : '';
+        const storeNoteHtml = (c.timeNote && c.timeNote.trim())
+          ? `<div class="step-store-note">📌 ${escapeHtml(c.timeNote.trim())}${buildEquipChipsHtml(c.timeNote)}</div>`
+          : '';
+
+        return `
+          ${legHtml}
+          <li onclick="window.focusMerchant('${encId}')">
+            <div class="step-row-top">
+              <div style="min-width:0; flex:1;">
+                <span class="step-num-pill" style="background:${st.color}; color:${st.textColor};">${i + 1}</span>${wtBadge}<b>${escapeHtml(m.name)}</b>
+              </div>
+              <select class="order-select ${isFixed ? 'fixed' : ''}" onclick="event.stopPropagation()" onchange="window.setFixedOrder('${encId}', this.value, true)" title="순번 고정 후 즉시 재계산">
+                ${buildOrderOptionsHtml(totalN, c.fixedOrder)}
+              </select>
+            </div>
+            ${storeNoteHtml}
+            ${buildVanBadgesHtml(m)}
+            <span class="step-addr">${escapeHtml(cleanDisplayAddr(m.address))}</span>
+            ${(m.ceo || m.phone || m.bizNo || m.memo) ? `
+              <div class="step-merchant-meta">
+                ${m.ceo ? `<span><b>대표:</b> ${escapeHtml(m.ceo)}</span>` : ''}
+                ${m.phone ? `<span><b>전화:</b> <a class="step-tel-link" href="tel:${escapeHtml(m.phone)}" onclick="event.stopPropagation()">${escapeHtml(m.phone)}</a></span>` : ''}
+                ${m.bizNo ? `<span><b>사업자:</b> ${escapeHtml(m.bizNo)}</span>` : ''}
+                ${m.memo ? `<span><b>비고:</b> ${escapeHtml(m.memo)}</span>` : ''}
+              </div>
+            ` : ''}
+            <div class="step-nav-links" onclick="event.stopPropagation()">
+              <a class="step-nav-mini nav-kakao" href="${getNavUrls(m).kakao}" target="_blank" rel="noopener">카카오</a>
+              <a class="step-nav-mini nav-naver" href="${getNavUrls(m).naver}" target="_blank" rel="noopener">네이버</a>
+              <a class="step-nav-mini nav-tmap" href="${getNavUrls(m).tmap}">티맵</a>
+              <a class="step-nav-mini nav-roadview" href="${getNavUrls(m).roadview}" target="_blank" rel="noopener">👁️ 로드뷰</a>
+              <button type="button" class="step-nav-mini nav-sms" onclick="window.openSmsModal('${encId}')">💬 문자</button>
+            </div>
+          </li>
+        `;
+      }).join('');
+
+      const returnLeg = legs[totalN];
+      const retStyle = getLegStyle(totalN, totalN);
+      const returnHtml = `
+        ${returnLeg ? `<li class="route-leg-row" style="color:${retStyle.color};"><span class="leg-line-sample" style="border-top-color:${retStyle.color}; border-top-style:dashed;"></span>↓ ${returnLeg.distanceKm.toFixed(1)}km · 약 ${returnLeg.durationMin}분</li>` : ''}
+        <li class="route-return-row" style="border-color:${retStyle.color};">
+          🏁 복귀: ${escapeHtml(origin.address || '출발지')}
+        </li>
+      `;
+
+      area.innerHTML = `
+        <div class="route-box">
+          <div class="route-box-head">
+            <span style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">🏢 ${escapeHtml(origin.address || '출발지')}</span>
+            <div style="display:flex; gap:4px; flex-shrink:0;">
+              <button onclick="window.copyShareLink()" class="btn-office" style="font-size:11px; padding:2px 6px;">🔗 링크</button>
+              <button onclick="window.copyRouteText()" style="font-size:11px; padding:2px 6px;">순서 복사</button>
+            </div>
+          </div>
+          <div class="route-stats">
+            왕복 총 <b>${lastRouteState.distanceKm.toFixed(1)} km</b> · 약 <b>${lastRouteState.durationMin}분</b>${fallbackNote}
+          </div>
+          <div style="display:flex; gap:4px; align-items:center; flex-wrap:wrap; margin-bottom:8px; padding:6px; background:rgba(37,99,235,0.12); border:1px solid rgba(59,130,246,0.3); border-radius:6px;">
+            <input type="date" id="calTargetDate" value="${new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10)}" style="font-size:11px; padding:3px 5px; width:118px; flex:none;" />
+            <select id="calSaveMode" style="font-size:11px; padding:3px 5px; flex:1; min-width:110px;">
+              <option value="single" selected>일정 1건으로 등록 (기본)</option>
+              <option value="split">업체별 기록 각각 등록</option>
+            </select>
+            <button onclick="window.sendRouteToSideNoteCalendar()" class="btn-accent" style="font-size:11px; padding:4px 8px; white-space:nowrap;">📅 일정 등록</button>
+          </div>
+          ${routeMemo.trim() ? `<div class="route-memo-box">📝 ${escapeHtml(routeMemo.trim())}</div>` : ''}
+          <ul class="route-steps">${listHtml}${returnHtml}</ul>
+        </div>
+      `;
+    }
+
+    window.copyRouteText = function() {
+      if (!lastRouteState) return;
+      const legs = lastRouteState.legs || [];
+      const totalN = lastRouteState.ordered.length;
+      const lines = [
+        `[최적 경로 · 복귀 포함] 총 ${lastRouteState.distanceKm.toFixed(1)}km / 약 ${lastRouteState.durationMin}분`,
+        ...(routeMemo.trim() ? [`메모: ${routeMemo.trim()}`] : []),
+        `출발: ${origin.address || '출발지'}`
+      ];
+
+      lastRouteState.ordered.forEach((m, i) => {
+        const leg = legs[i];
+        const c = getConstraint(m.id);
+        const wtTag = c.workType ? `[${c.workType}] ` : '';
+        const fixTag = c.fixedOrder != null ? ' (순번고정)' : '';
+        lines.push('');
+        if (leg) {
+          lines.push(`  ↓ ${leg.distanceKm.toFixed(1)}km · 약 ${leg.durationMin}분`);
+        }
+        lines.push(`${i + 1}. ${wtTag}${m.name}${fixTag}`);
+        if (c.timeNote && c.timeNote.trim()) {
+          lines.push(`   📌 ${c.timeNote.trim()}`);
+        }
+        lines.push(`   ${cleanDisplayAddr(m.address)}`);
+        const metaParts = [
+          m.ceo ? `대표: ${m.ceo}` : '',
+          m.phone ? `전화: ${m.phone}` : '',
+          m.bizNo ? `사업자: ${m.bizNo}` : ''
+        ].filter(Boolean);
+        if (metaParts.length > 0) {
+          lines.push(`   ${metaParts.join(' | ')}`);
+        }
+      });
+
+      const returnLeg = legs[totalN];
+      lines.push('');
+      if (returnLeg) {
+        lines.push(`  ↓ ${returnLeg.distanceKm.toFixed(1)}km · 약 ${returnLeg.durationMin}분`);
+      }
+      lines.push(`복귀: ${origin.address || '출발지'}`);
+
+      navigator.clipboard.writeText(lines.join('\n')).then(() => {
+        showToast('방문 순서가 클립보드에 복사되었습니다.');
+      });
+    };
+
+    // =========================================================================
+    // 11-b. Short URL Route Sharing (Supabase Short Link + Ultra-Compact Fallback)
+    // =========================================================================
+    const RAW_SUPA_URL = '%VITE_SUPABASE_URL%';
+    const RAW_SUPA_KEY = '%VITE_SUPABASE_ANON_KEY%';
+    const SUPABASE_URL = RAW_SUPA_URL.startsWith('http') ? RAW_SUPA_URL : '';
+    const SUPABASE_ANON_KEY = (RAW_SUPA_KEY && !RAW_SUPA_KEY.includes('VITE_SUPABASE_ANON_KEY')) ? RAW_SUPA_KEY : '';
+
+    function getSideNoteSession() {
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('sb-') && k.endsWith('-auth-token')) {
+            const parsed = JSON.parse(localStorage.getItem(k) || 'null');
+            if (parsed && parsed.access_token) return parsed;
+          }
+        }
+      } catch (e) {}
+      return null;
+    }
+
+    async function fetchMerchantsFromSideNoteSupabase() {
+      if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return [];
+      const session = getSideNoteSession();
+      const token = session ? session.access_token : SUPABASE_ANON_KEY;
+      const out = [];
+      let from = 0;
+      const pageSize = 1000;
+      const mergedById = new Map();
+      while (true) {
+        const res = await fetch(
+          `${SUPABASE_URL}/rest/v1/companies?select=id,name,vzon_id,biz_no,owner_name,van,merchant_count,tid_count,biz_type,corp_name,biz_category,biz_item,biz_status,tax_type,open_date,close_date,memo,installed_equipments,support_history,address,tel,mobile,lat,lng,is_precise,sido,road_addr,jibun_addr,detail_addr&lat=not.is.null&lng=not.is.null&order=name.asc`,
+          {
+            headers: {
+              'apikey': SUPABASE_ANON_KEY,
+              'Authorization': `Bearer ${token}`,
+              'Range': `${from}-${from + pageSize - 1}`
+            }
+          }
+        );
+        if (!res.ok) break;
+        const rows = await res.json();
+        if (!Array.isArray(rows) || rows.length === 0) break;
+        for (const r of rows) {
+          const bizDigits = String(r.biz_no || '').replace(/[^0-9]/g, '');
+          const key = bizDigits || r.vzon_id || r.id;
+          const vanVal = String(r.van || '').trim().toUpperCase();
+          const prev = mergedById.get(key);
+          if (prev) {
+            if (vanVal && !prev.vans.includes(vanVal)) prev.vans.push(vanVal);
+            prev.tidCount += Number(r.tid_count || 0);
+            prev.merchantCount += Number(r.merchant_count || 0);
+            if (!prev.memo && r.memo) prev.memo = r.memo;
+            else if (prev.memo && r.memo && !prev.memo.includes(r.memo)) prev.memo += ' / ' + r.memo;
+          } else {
+            mergedById.set(key, {
+              id: key,
+              dbId: r.id,
+              name: r.name,
+              bizNo: r.biz_no || '',
+              ceo: r.owner_name || '',
+              phone: r.mobile || r.tel || '',
+              vans: vanVal ? [vanVal] : [],
+              tidCount: Number(r.tid_count || 0),
+              merchantCount: Number(r.merchant_count || 0),
+              bizType: r.biz_type || '',
+              corpName: r.corp_name || '',
+              bizCategory: r.biz_category || '',
+              bizItem: r.biz_item || '',
+              bizStatus: r.biz_status || '',
+              taxType: r.tax_type || '',
+              openDate: r.open_date || '',
+              closeDate: r.close_date || '',
+              memo: r.memo || '',
+              installedEquipments: Array.isArray(r.installed_equipments) ? r.installed_equipments : [],
+              supportHistory: Array.isArray(r.support_history) ? r.support_history : [],
+              address: r.address || [r.road_addr || r.jibun_addr, r.detail_addr].filter(Boolean).join(' '),
+              roadAddr: r.road_addr || '',
+              jibunAddr: r.jibun_addr || '',
+              detailAddr: r.detail_addr || '',
+              sido: r.sido || '',
+              lat: Number(r.lat),
+              lng: Number(r.lng),
+              isPrecise: Boolean(r.is_precise)
+            });
+          }
+        }
+        if (rows.length < pageSize) break;
+        from += pageSize;
+      }
+      return Array.from(mergedById.values());
+    }
+
+    window.sendRouteToSideNoteCalendar = async function() {
+      if (!lastRouteState || !lastRouteState.ordered || lastRouteState.ordered.length === 0) {
+        showToast('먼저 최적 경로를 계산해 주세요.');
+        return;
+      }
+      if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+        showToast('SideNote DB 설정을 찾을 수 없습니다.');
+        return;
+      }
+      const session = getSideNoteSession();
+      if (!session || !session.access_token) {
+        showToast('SideNote 웹에 먼저 로그인해 주세요. (상단 ← 노트 클릭)');
+        return;
+      }
+      const dateInput = document.getElementById('calTargetDate');
+      const modeSelect = document.getElementById('calSaveMode');
+      const targetDate = (dateInput && dateInput.value) || new Date().toISOString().slice(0, 10);
+      const saveMode = (modeSelect && modeSelect.value) || 'single';
+
+      showToast('SideNote 일정에 등록 중...');
+      const fullPayload = buildFullRoutePayload();
+      let shareUrl = await saveRouteToSupabaseShortLink(fullPayload);
+      if (!shareUrl) shareUrl = buildCompactFallbackUrl();
+
+      const ordered = lastRouteState.ordered;
+      const firstName = cleanStoreNameForSms(ordered[0].name);
+      const suffix = ordered.length > 1 ? ` 외 ${ordered.length - 1}곳` : '';
+
+      try {
+        if (saveMode === 'single') {
+          const title = `[방문 경로] ${firstName}${suffix} (왕복 ${lastRouteState.distanceKm.toFixed(1)}km · 약 ${lastRouteState.durationMin}분)`;
+          const memoLines = [];
+          if (routeMemo.trim()) memoLines.push(`📝 ${routeMemo.trim()}`);
+          ordered.forEach((m, i) => {
+            const c = getConstraint(m.id);
+            const wt = c.workType ? `[${c.workType}] ` : '';
+            const note = (c.timeNote || '').trim() ? ` - ${c.timeNote.trim()}` : '';
+            memoLines.push(`${i + 1}. ${wt}${cleanStoreNameForSms(m.name)}${note}`);
+          });
+          memoLines.push(`🗺️ ${shareUrl}`);
+
+          const res = await fetch(`${SUPABASE_URL}/rest/v1/calendar_events`, {
+            method: 'POST',
+            headers: {
+              'apikey': SUPABASE_ANON_KEY,
+              'Authorization': `Bearer ${session.access_token}`,
+              'Content-Type': 'application/json',
+              'Prefer': 'return=minimal'
+            },
+            body: JSON.stringify({
+              event_date: targetDate,
+              title,
+              memo: memoLines.join('\n'),
+              event_kind: '중요',
+              repeat_rule: 'none',
+              remind_time: '',
+              alert_days: [],
+              alert_slot: 'am',
+              done: false
+            })
+          });
+          if (!res.ok) throw new Error('일정 저장 실패');
+          showToast(`✅ ${targetDate} 일정 1건으로 등록되었습니다!`);
+        } else {
+          const rows = ordered.map((m, i) => {
+            const c = getConstraint(m.id);
+            const wt = c.workType ? `[${c.workType}] ` : '';
+            const note = (c.timeNote || '').trim() || '현장 방문';
+            return {
+              visit_date: targetDate,
+              company_id: m.dbId || null,
+              work_type: '방문',
+              summary: `${i + 1}번 방문 · ${wt}${m.dbId ? '' : cleanStoreNameForSms(m.name) + ' '}${note}`.trim(),
+              photos: []
+            };
+          });
+          const res = await fetch(`${SUPABASE_URL}/rest/v1/visit_logs`, {
+            method: 'POST',
+            headers: {
+              'apikey': SUPABASE_ANON_KEY,
+              'Authorization': `Bearer ${session.access_token}`,
+              'Content-Type': 'application/json',
+              'Prefer': 'return=minimal'
+            },
+            body: JSON.stringify(rows)
+          });
+          if (!res.ok) throw new Error('업무기록 저장 실패');
+          showToast(`✅ ${targetDate} 업체별 업무기록 ${rows.length}건으로 등록되었습니다!`);
+        }
+      } catch (err) {
+        showToast('등록 실패: ' + (err.message || '네트워크/로그인 상태를 확인하세요.'));
+      }
+    };
+    const WT_CODE_MAP = { 'AS': 1, '신규설치': 2, '추가설치': 3, '폐업회수': 4, '기타': 5 };
+    const CODE_WT_MAP = { 1: 'AS', 2: '신규설치', 3: '추가설치', 4: '폐업회수', 5: '기타' };
+
+    function generateShortId(len = 6) {
+      const chars = 'abcdefghijkmnpqrstuvwxyz23456789';
+      let out = '';
+      const arr = new Uint8Array(len);
+      crypto.getRandomValues(arr);
+      for (let i = 0; i < len; i++) {
+        out += chars[arr[i] % chars.length];
+      }
+      return out;
+    }
+
+    function encodeSharePayload(obj) {
+      const json = JSON.stringify(obj);
+      const bytes = new TextEncoder().encode(json);
+      let bin = '';
+      bytes.forEach(b => { bin += String.fromCharCode(b); });
+      return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    function decodeSharePayload(str) {
+      let b64 = str.replace(/-/g, '+').replace(/_/g, '/');
+      while (b64.length % 4) b64 += '=';
+      const bin = atob(b64);
+      const bytes = Uint8Array.from(bin, ch => ch.charCodeAt(0));
+      const json = new TextDecoder().decode(bytes);
+      return JSON.parse(json);
+    }
+
+    function buildFullRoutePayload() {
+      const compactConstraints = {};
+      const customMerchants = [];
+      selectedIds.forEach(id => {
+        const c = visitConstraints[id];
+        if (c && (c.fixedOrder != null || c.workType || (c.timeNote && c.timeNote.trim()))) {
+          compactConstraints[id] = {
+            f: c.fixedOrder ?? null,
+            w: c.workType || '',
+            n: (c.timeNote || '').trim()
+          };
+        }
+        if (String(id).startsWith('custom_')) {
+          const m = allMerchants.find(x => x.id === id);
+          if (m) customMerchants.push(m);
+        }
+      });
+
+      const routeMerchants = [];
+      selectedIds.forEach(id => {
+        const m = allMerchants.find(x => x.id === id);
+        if (m) {
+          routeMerchants.push({
+            id: m.id,
+            dbId: m.dbId || null,
+            name: m.name,
+            address: m.address || '',
+            phone: m.phone || '',
+            ceo: m.ceo || '',
+            bizNo: m.bizNo || '',
+            lat: m.lat,
+            lng: m.lng,
+            isPrecise: Boolean(m.isPrecise)
+          });
+        }
+      });
+
+      return {
+        v: 1,
+        m: routeMemo.trim(),
+        o: origin.lat != null ? {
+          a: origin.address || '',
+          la: Number(origin.lat.toFixed(6)),
+          ln: Number(origin.lng.toFixed(6))
+        } : null,
+        t: document.getElementById('routeTypeSelect').value,
+        s: Array.from(selectedIds),
+        c: compactConstraints,
+        cm: customMerchants,
+        rm: routeMerchants
+      };
+    }
+
+    // Supabase 저장 실패 시 카톡에서 절대 잘리지 않도록 초압축 포맷 생성
+    function buildCompactFallbackUrl() {
+      const ids = Array.from(selectedIds);
+      const isDefaultOrigin = origin.address === DEFAULT_ORIGIN.address &&
+        Math.abs((origin.lat || 0) - DEFAULT_ORIGIN.lat) < 0.01;
+      const origPart = (!isDefaultOrigin && origin.lat != null)
+        ? [Number(origin.lat.toFixed(5)), Number(origin.lng.toFixed(5)), (origin.address || '').slice(0, 20)]
+        : 0;
+
+      // 인덱스 기반 제약조건: [idx, fixedOrder|0, wtCode|0, shortNote]
+      const cArr = [];
+      ids.forEach((id, idx) => {
+        const c = visitConstraints[id];
+        if (!c) return;
+        const f = c.fixedOrder || 0;
+        const w = WT_CODE_MAP[c.workType] || 0;
+        const n = (c.timeNote || '').trim();
+        if (f || w || n) {
+          cArr.push(n ? [idx, f, w, n] : [idx, f, w]);
+        }
+      });
+
+      const rt = document.getElementById('routeTypeSelect').value === 'straight' ? 1 : 0;
+      const memoShort = routeMemo.trim();
+      // [version=2, routeType, origPart, ids, cArr, memoShort]
+      const arrPayload = [2, rt, origPart, ids, cArr];
+      if (memoShort) arrPayload.push(memoShort);
+
+      const encoded = encodeSharePayload(arrPayload);
+      const baseUrl = `${window.location.origin}${window.location.pathname}`;
+      return `${baseUrl}#r=${encoded}`;
+    }
+
+    async function saveRouteToSupabaseShortLink(fullPayload) {
+      if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return null;
+      const shortId = generateShortId(6);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
+      try {
+        const res = await fetch(`${SUPABASE_URL}/rest/v1/shared_routes`, {
+          method: 'POST',
+          headers: {
+            'apikey': SUPABASE_ANON_KEY,
+            'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
+            'Content-Type': 'application/json',
+            'Prefer': 'return=minimal'
+          },
+          body: JSON.stringify({ id: shortId, payload: fullPayload }),
+          signal: controller.signal
+        });
+        clearTimeout(timer);
+        if (!res.ok) return null;
+        const baseUrl = `${window.location.origin}${window.location.pathname}`;
+        return `${baseUrl}?s=${shortId}`;
+      } catch (e) {
+        clearTimeout(timer);
+        return null;
+      }
+    }
+
+    async function loadRouteFromSupabaseShortLink(shortId) {
+      if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return null;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4500);
+      try {
+        const res = await fetch(
+          `${SUPABASE_URL}/rest/v1/shared_routes?id=eq.${encodeURIComponent(shortId)}&select=payload`,
+          {
+            headers: {
+              'apikey': SUPABASE_ANON_KEY,
+              'Authorization': `Bearer ${SUPABASE_ANON_KEY}`
+            },
+            signal: controller.signal
+          }
+        );
+        clearTimeout(timer);
+        if (!res.ok) return null;
+        const rows = await res.json();
+        return (rows && rows[0] && rows[0].payload) ? rows[0].payload : null;
+      } catch (e) {
+        clearTimeout(timer);
+        return null;
+      }
+    }
+
+    function restoreRouteObject(data) {
+      if (!data) return false;
+
+      // v2 초압축 배열 포맷 복원
+      if (Array.isArray(data) && data[0] === 2) {
+        const [, rt, origPart, ids, cArr, memoShort] = data;
+        if (!Array.isArray(ids) || ids.length === 0) return false;
+
+        if (Array.isArray(origPart) && origPart.length >= 2) {
+          origin = {
+            address: origPart[2] || '공유된 출발지',
+            lat: origPart[0],
+            lng: origPart[1],
+            needsGeocode: false
+          };
+          saveOrigin();
+          renderOriginUI();
+          renderOriginMarker();
+        }
+
+        document.getElementById('routeTypeSelect').value = rt === 1 ? 'straight' : 'road';
+        if (typeof memoShort === 'string') {
+          routeMemo = memoShort;
+          localStorage.setItem(STORAGE_ROUTE_MEMO_KEY, routeMemo);
+          document.getElementById('routeMemoInput').value = routeMemo;
+        }
+
+        selectedIds = new Set(ids);
+        visitConstraints = {};
+        if (Array.isArray(cArr)) {
+          cArr.forEach(entry => {
+            const [idx, f, w, n] = entry;
+            const targetId = ids[idx];
+            if (targetId) {
+              visitConstraints[targetId] = {
+                fixedOrder: f || null,
+                workType: CODE_WT_MAP[w] || '',
+                timeNote: n || ''
+              };
+            }
+          });
+        }
+        persistSelected();
+        onlySelected = true;
+        document.getElementById('onlySelectedToggle').checked = true;
+        return true;
+      }
+
+      // v1 객체 포맷 복원 (Supabase 단축링크 & 기존 링크 호환)
+      if (!Array.isArray(data.s) || data.s.length === 0) return false;
+
+      if (Array.isArray(data.rm) && data.rm.length > 0) {
+        upsertMerchants(data.rm);
+        updateCountBadges();
+        rebuildRegionDropdowns();
+      }
+      if (Array.isArray(data.cm) && data.cm.length > 0) {
+        upsertMerchants(data.cm);
+        updateCountBadges();
+        rebuildRegionDropdowns();
+      }
+
+      if (data.o && data.o.la != null && data.o.ln != null) {
+        origin = {
+          address: data.o.a || '공유된 출발지',
+          lat: data.o.la,
+          lng: data.o.ln,
+          needsGeocode: false
+        };
+        saveOrigin();
+        renderOriginUI();
+        renderOriginMarker();
+      }
+
+      if (data.t === 'road' || data.t === 'straight') {
+        document.getElementById('routeTypeSelect').value = data.t;
+      }
+
+      if (typeof data.m === 'string') {
+        routeMemo = data.m;
+        localStorage.setItem(STORAGE_ROUTE_MEMO_KEY, routeMemo);
+        document.getElementById('routeMemoInput').value = routeMemo;
+      }
+
+      selectedIds = new Set(data.s);
+      visitConstraints = {};
+      if (data.c && typeof data.c === 'object') {
+        Object.entries(data.c).forEach(([id, val]) => {
+          if (selectedIds.has(id)) {
+            visitConstraints[id] = {
+              fixedOrder: val.f ?? null,
+              workType: val.w || '',
+              timeNote: val.n || ''
+            };
+          }
+        });
+      }
+      persistSelected();
+
+      onlySelected = true;
+      document.getElementById('onlySelectedToggle').checked = true;
+      return true;
+    }
+
+    async function applySharedRouteFromUrl() {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        let shortId = params.get('s') || '';
+        if (!shortId && window.location.hash && window.location.hash.includes('s=')) {
+          const sm = window.location.hash.match(/s=([^&]+)/);
+          if (sm) shortId = sm[1];
+        }
+
+        if (shortId) {
+          const supaData = await loadRouteFromSupabaseShortLink(shortId);
+          if (supaData && restoreRouteObject(supaData)) {
+            showToast(`공유된 경로(${selectedIds.size}개 업체)를 불러왔습니다.`);
+            return true;
+          }
+        }
+
+        let raw = '';
+        if (window.location.hash && window.location.hash.includes('r=')) {
+          const m = window.location.hash.match(/r=([^&]+)/);
+          if (m) raw = m[1];
+        } else if (params.get('r')) {
+          raw = params.get('r') || '';
+        }
+        if (!raw) return false;
+
+        const data = decodeSharePayload(raw);
+        if (restoreRouteObject(data)) {
+          showToast(`공유된 경로(${selectedIds.size}개 업체)를 불러왔습니다.`);
+          return true;
+        }
+        return false;
+      } catch (err) {
+        console.warn('공유 URL 파싱 실패:', err);
+        return false;
+      }
+    }
+
+    function buildShareMessage(url) {
+      const ordered = (lastRouteState && lastRouteState.ordered && lastRouteState.ordered.length > 0)
+        ? lastRouteState.ordered
+        : allMerchants.filter(m => selectedIds.has(m.id));
+
+      const firstName = ordered[0] ? cleanStoreNameForSms(ordered[0].name) : '방문 경로';
+      const titleSuffix = ordered.length > 1 ? ` 외 ${ordered.length - 1}곳` : '';
+      const statsStr = lastRouteState
+        ? ` (왕복 ${lastRouteState.distanceKm.toFixed(1)}km · 약 ${lastRouteState.durationMin}분)`
+        : '';
+
+      // 카톡 '전체보기' 500자 접힘 방지를 위해 상호 정제 + 핵심 요약 유지
+      const stepNames = ordered.map((m, i) => {
+        const c = getConstraint(m.id);
+        const cleanName = cleanStoreNameForSms(m.name);
+        const wt = c.workType ? `[${c.workType}]` : '';
+        const rawNote = (c.timeNote && c.timeNote.trim()) ? c.timeNote.trim() : '';
+        const note = rawNote ? `(${rawNote})` : '';
+        return `${i + 1}.${wt}${cleanName}${note}`;
+      }).join(' → ');
+
+      const memoLine = routeMemo.trim() ? `📝 메모: ${routeMemo.trim()}` : '';
+      return [
+        `🗺️ [방문 경로] ${firstName}${titleSuffix}${statsStr}`,
+        ...(memoLine ? [memoLine] : []),
+        stepNames,
+        `👇 지도에서 바로 열기`,
+        url
+      ].join('\n');
+    }
+
+    window.copyShareLink = async function() {
+      if (selectedIds.size === 0) {
+        showToast('공유할 업체를 먼저 1개 이상 선택해 주세요.');
+        return;
+      }
+      showToast('단축 공유 링크 생성 중...');
+      const fullPayload = buildFullRoutePayload();
+      let url = await saveRouteToSupabaseShortLink(fullPayload);
+      const isShort = Boolean(url);
+      if (!url) {
+        url = buildCompactFallbackUrl();
+      }
+
+      const shareText = buildShareMessage(url);
+      window.history.replaceState(null, '', url);
+
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(shareText);
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = shareText;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+        }
+        showToast(isShort
+          ? '짧은 경로 링크가 복사되었습니다. 카톡에 바로 붙여넣으세요!'
+          : '압축 경로 링크가 복사되었습니다. 카톡에 붙여넣으세요!');
+      } catch (err) {
+        prompt('아래 내용을 복사해서 공유하세요:', shareText);
+      }
+    };
+
+    document.getElementById('routeMemoInput').addEventListener('input', (e) => {
+      routeMemo = e.target.value;
+      localStorage.setItem(STORAGE_ROUTE_MEMO_KEY, routeMemo);
+      if (lastRouteState) {
+        renderRouteSummaryCard();
+      }
+    });
+
+    document.getElementById('calcRouteBtn').addEventListener('click', calculateOptimalRoute);
+    document.getElementById('shareRouteBtn').addEventListener('click', window.copyShareLink);
+    document.getElementById('clearRouteBtn').addEventListener('click', clearRoute);
+
+    document.getElementById('routeMemoInput').addEventListener('input', (e) => {
+      routeMemo = e.target.value;
+      localStorage.setItem(STORAGE_ROUTE_MEMO_KEY, routeMemo);
+      if (lastRouteState) {
+        renderRouteSummaryCard();
+      }
+    });
+
+    document.getElementById('calcRouteBtn').addEventListener('click', calculateOptimalRoute);
+    document.getElementById('shareRouteBtn').addEventListener('click', window.copyShareLink);
+    document.getElementById('clearRouteBtn').addEventListener('click', clearRoute);
+
+    // =========================================================================
+    // 12. File Upload (JSON / XLSX / CSV) & JSON Export
+    // =========================================================================
+    document.getElementById('fileUploadInput').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      try {
+        let rows = [];
+        if (file.name.toLowerCase().endsWith('.json')) {
+          const text = await file.text();
+          const parsed = JSON.parse(text);
+          rows = Array.isArray(parsed) ? parsed : (parsed.merchants || parsed.data || parsed.items || []);
+        } else {
+          const buf = await file.arrayBuffer();
+          const wb = XLSX.read(buf, { type: 'array' });
+          const ws = wb.Sheets[wb.SheetNames[0]];
+          rows = XLSX.utils.sheet_to_json(ws);
+        }
+        const cnt = upsertMerchants(rows);
+        await saveMerchantsToDB(allMerchants);
+        updateCountBadges();
+        rebuildRegionDropdowns();
+        renderMapMarkers(true);
+        showToast(`${cnt}건의 가맹점 데이터를 반영했습니다.`);
+      } catch (err) {
+        console.error(err);
+        showToast('파일을 읽는 중 오류가 발생했습니다.');
+      } finally {
+        e.target.value = '';
+      }
+    });
+
+    document.getElementById('exportJsonBtn').addEventListener('click', () => {
+      const blob = new Blob([JSON.stringify(allMerchants, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'merchants.json';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('merchants.json 파일이 다운로드되었습니다.');
+    });
+
+    // Sidebar & Mobile Filter Bar Toggles
+    document.getElementById('toggleSidebarBtn').addEventListener('click', () => {
+      const isCollapsed = document.getElementById('sidebar').classList.contains('collapsed');
+      setSidebarOpen(isCollapsed);
+    });
+    document.getElementById('closeSidebarMobileBtn').addEventListener('click', () => setSidebarOpen(false));
+    document.getElementById('sidebarBackdrop').addEventListener('click', () => setSidebarOpen(false));
+
+    document.getElementById('toggleRegionBarBtn').addEventListener('click', () => {
+      const bar = document.getElementById('regionFilterBar');
+      const isOpen = bar.classList.toggle('mobile-open');
+      document.getElementById('toggleRegionBarBtn').textContent = isOpen ? '📍 필터 ▴' : '📍 필터 ▾';
+      setTimeout(() => map.invalidateSize(), 150);
+    });
+
+    // 모바일에서는 첫 진입 시 사이드바를 접어 지도가 바로 전체 화면으로 보이도록 처리
+    if (isMobileView()) {
+      setSidebarOpen(false);
+    }
+
+    // =========================================================================
+    // 13. SMS Draft Modal (Smart Store Name Filter + Day/Time Presets)
+    // =========================================================================
+    function cleanStoreNameForSms(rawName) {
+      const original = String(rawName || '').trim();
+      if (!original) return '';
+
+      let s = original;
+      // 1) 앞쪽 괄호 태그 반복 제거: (N), (T), (K), (O), (주), [토스], [폐업], 【...】, <...> 등
+      s = s.replace(/^(\s*[\(\[\{【<][^)\]\}>】]*[\)\]\}>】]\s*)+/g, '');
+      // 2) 앞쪽 법인명 접두어 제거
+      s = s.replace(/^(주식회사|유한회사|합자회사|합명회사|사단법인|재단법인|농업회사법인|영농조합법인|㈜|㈲)\s*/g, '');
+      // 3) 뒤쪽 괄호 부가정보 반복 제거: (명일동), (KOKIRI), (폐업), (구), (신), (1층), [회수] 등
+      s = s.replace(/(\s*[\(\[\{【<][^)\]\}>】]*[\)\]\}>】]\s*)+$/g, '');
+      // 4) 뒤쪽 법인명 접미어 제거
+      s = s.replace(/\s*(주식회사|유한회사|㈜|㈲)$/g, '');
+      // 5) 뒤쪽 하이픈/언더바 상태 표기 제거 (예: " - 폐업", "_폐업", "_N")
+      s = s.replace(/\s*[-_/]\s*(폐업|회수|신규|이관|철거|보류|중지|N|T|K)$/i, '');
+      s = s.replace(/\s+/g, ' ').trim();
+
+      // 전체 이름이 괄호 안에만 있었던 경우 괄호만 벗겨서 반환
+      if (!s) {
+        s = original.replace(/^[\(\[\{【<]+|[\)\]\}>】]+$/g, '').trim();
+      }
+      return s || original;
+    }
+
+    let smsModalState = {
+      rawStoreName: '',
+      storeName: '',
+      tplKey: '기본',
+      dayWord: '내일',
+      timeMode: '오후 중', // '오전 중' | '오후 중' | '특정시간'
+      specificTime: '11시경'
+    };
+
+    function getActiveTimeWord() {
+      if (smsModalState.timeMode === '특정시간') {
+        return (smsModalState.specificTime || '').trim() || '11시경';
+      }
+      return smsModalState.timeMode || '오후 중';
+    }
+
+    function buildDefaultSmsText() {
+      const name = (smsModalState.storeName || '').trim() || '가맹점';
+      const day = smsModalState.dayWord || '내일';
+      const time = getActiveTimeWord();
+      const tplKey = smsModalState.tplKey;
+
+      if (tplKey === '폐업회수') {
+        return [
+          `${name} 대표님 하람아이앤씨입니다`,
+          `${day} 장비회수 진행하도록 하겠습니다`,
+          `${time} 방문 예정입니다.`,
+          `감사합니다.`
+        ].join('\n');
+      }
+      if (tplKey === '추가설치') {
+        return [
+          `${name} 대표님 하람아이앤씨입니다`,
+          `${day} 멀티패드 회수 및 최신기기 교체건으로`,
+          `${time} 방문하도록 하겠습니다.`,
+          `감사합니다.`
+        ].join('\n');
+      }
+      if (tplKey === '신규설치') {
+        return [
+          `${name} 대표님 하람아이앤씨입니다`,
+          `${day} 신규 장비 설치 진행하도록 하겠습니다`,
+          `${time} 방문 예정입니다.`,
+          `감사합니다.`
+        ].join('\n');
+      }
+      if (tplKey === 'AS') {
+        return [
+          `${name} 대표님 하람아이앤씨입니다`,
+          `${day} 장비 점검(AS) 진행하도록 하겠습니다`,
+          `${time} 방문 예정입니다.`,
+          `감사합니다.`
+        ].join('\n');
+      }
+      return [
+        `${name} 대표님 하람아이앤씨입니다`,
+        `${day} 매장 방문 진행하도록 하겠습니다`,
+        `${time} 방문 예정입니다.`,
+        `감사합니다.`
+      ].join('\n');
+    }
+
+    function syncSmsModalControls() {
+      document.querySelectorAll('#smsTemplateButtons button').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.tpl === smsModalState.tplKey);
+      });
+      document.querySelectorAll('#smsDayButtons button').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.day === smsModalState.dayWord);
+      });
+      document.querySelectorAll('#smsTimeModeButtons button').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.tmode === smsModalState.timeMode);
+      });
+
+      const specPanel = document.getElementById('smsSpecificPanel');
+      const isSpecific = smsModalState.timeMode === '특정시간';
+      specPanel.classList.toggle('open', isSpecific);
+
+      document.querySelectorAll('#smsSpecificChips button').forEach(btn => {
+        btn.classList.toggle('active', isSpecific && btn.dataset.stime === smsModalState.specificTime);
+      });
+    }
+
+    function refreshSmsBodyFromState() {
+      syncSmsModalControls();
+      document.getElementById('smsBodyTextarea').value = buildDefaultSmsText();
+    }
+
+    window.openSmsModal = function(encodedId) {
+      const id = decodeURIComponent(encodedId);
+      const m = allMerchants.find(x => x.id === id);
+      if (!m) return;
+
+      const c = visitConstraints[m.id];
+      const wt = (c && c.workType && ['폐업회수', '추가설치', '신규설치', 'AS'].includes(c.workType))
+        ? c.workType
+        : '기본';
+      const cleanedName = cleanStoreNameForSms(m.name);
+
+      smsModalState = {
+        rawStoreName: m.name,
+        storeName: cleanedName,
+        tplKey: wt,
+        dayWord: '내일',
+        timeMode: '오후 중',
+        specificTime: '11시경'
+      };
+
+      document.getElementById('smsModalTitle').textContent = `💬 문자 초안 · ${cleanedName}`;
+      document.getElementById('smsPhoneInput').value = m.phone || '';
+      document.getElementById('smsStoreNameInput').value = cleanedName;
+      document.getElementById('smsCustomTimeInput').value = '11시경';
+      refreshSmsBodyFromState();
+      document.getElementById('smsModalOverlay').classList.add('open');
+    };
+
+    function closeSmsModal() {
+      document.getElementById('smsModalOverlay').classList.remove('open');
+    }
+
+    document.getElementById('closeSmsModalBtn').addEventListener('click', closeSmsModal);
+    document.getElementById('smsModalOverlay').addEventListener('click', closeSmsModal);
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && document.getElementById('smsModalOverlay').classList.contains('open')) {
+        closeSmsModal();
+      }
+    });
+
+    // 표시 상호 직접 수정 및 원본 복원
+    document.getElementById('smsStoreNameInput').addEventListener('input', (e) => {
+      smsModalState.storeName = e.target.value;
+      document.getElementById('smsModalTitle').textContent = `💬 문자 초안 · ${e.target.value || smsModalState.rawStoreName}`;
+      document.getElementById('smsBodyTextarea').value = buildDefaultSmsText();
+    });
+
+    document.getElementById('resetRawStoreNameBtn').addEventListener('click', () => {
+      const cur = document.getElementById('smsStoreNameInput').value.trim();
+      const cleaned = cleanStoreNameForSms(smsModalState.rawStoreName);
+      // 현재 정제된 이름이면 원본으로, 원본이면 다시 정제된 이름으로 토글
+      const nextVal = (cur === cleaned) ? smsModalState.rawStoreName : cleaned;
+      smsModalState.storeName = nextVal;
+      document.getElementById('smsStoreNameInput').value = nextVal;
+      document.getElementById('smsModalTitle').textContent = `💬 문자 초안 · ${nextVal}`;
+      document.getElementById('smsBodyTextarea').value = buildDefaultSmsText();
+    });
+
+    // 1) 업무 문구 선택
+    document.getElementById('smsTemplateButtons').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-tpl]');
+      if (!btn) return;
+      smsModalState.tplKey = btn.dataset.tpl;
+      refreshSmsBodyFromState();
+    });
+
+    // 2) 내일 / 오늘 선택
+    document.getElementById('smsDayButtons').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-day]');
+      if (!btn) return;
+      smsModalState.dayWord = btn.dataset.day;
+      refreshSmsBodyFromState();
+    });
+
+    // 3) 오전 중 / 오후 중 / 특정시간 선택
+    document.getElementById('smsTimeModeButtons').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-tmode]');
+      if (!btn) return;
+      smsModalState.timeMode = btn.dataset.tmode;
+      refreshSmsBodyFromState();
+      if (smsModalState.timeMode === '특정시간') {
+        document.getElementById('smsCustomTimeInput').focus();
+      }
+    });
+
+    // 특정시간 칩 선택
+    document.getElementById('smsSpecificChips').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-stime]');
+      if (!btn) return;
+      smsModalState.timeMode = '특정시간';
+      smsModalState.specificTime = btn.dataset.stime;
+      document.getElementById('smsCustomTimeInput').value = btn.dataset.stime;
+      refreshSmsBodyFromState();
+    });
+
+    // 특정시간 직접 입력
+    document.getElementById('smsCustomTimeInput').addEventListener('input', (e) => {
+      smsModalState.timeMode = '특정시간';
+      smsModalState.specificTime = e.target.value;
+      refreshSmsBodyFromState();
+    });
+
+    document.getElementById('copySmsTextBtn').addEventListener('click', async () => {
+      const text = document.getElementById('smsBodyTextarea').value;
+      if (!text.trim()) return;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+        } else {
+          const ta = document.getElementById('smsBodyTextarea');
+          ta.select();
+          document.execCommand('copy');
+        }
+        showToast('문자 문구가 복사되었습니다.');
+      } catch (err) {
+        showToast('복사에 실패했습니다. 직접 선택해 복사해 주세요.');
+      }
+    });
+
+    document.getElementById('openSmsAppBtn').addEventListener('click', () => {
+      const rawPhone = document.getElementById('smsPhoneInput').value.trim();
+      const phone = rawPhone.replace(/[^0-9+*#]/g, '');
+      const body = document.getElementById('smsBodyTextarea').value;
+      const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+      const sep = isIOS ? '&' : '?';
+      const smsUri = `sms:${phone}${sep}body=${encodeURIComponent(body)}`;
+      window.location.href = smsUri;
+    });
+
+    // Boot
+    initData();
+  </script>
+</body>
+</html>

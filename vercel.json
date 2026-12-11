@@ -1,0 +1,11 @@
+{
+  "rewrites": [
+    { "source": "/map", "destination": "/map.html" },
+    { "source": "/map/", "destination": "/map.html" }
+  ],
+  "crons": [
+    { "path": "/api/daily-alert", "schedule": "0 0 * * *" },
+    { "path": "/api/morning-alert", "schedule": "0 1 * * *" },
+    { "path": "/api/afternoon-alert", "schedule": "0 7 * * *" }
+  ]
+}

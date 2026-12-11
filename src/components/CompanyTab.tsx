@@ -1,0 +1,857 @@
+import { useEffect, useRef, useState } from 'react';
+import { Building2, Camera, Download, MapPin, MessageSquare, Navigation, Pencil, Phone, Trash2, Upload } from 'lucide-react';
+import * as XLSX from 'xlsx';
+import { supabase } from '../lib/supabase';
+import { fetchAllRows } from '../lib/fetchAll';
+import { PhotoItem, uploadCompressedPhoto } from '../lib/imageUpload';
+import { loadReadCache, saveReadCache, safeInsert } from '../lib/offlineQueue';
+import { PhotoStrip } from './PhotoStrip';
+import { SmsModal } from './SmsModal';
+import { EquipmentItem, fetchEquipmentsCached } from '../lib/equipmentMatch';
+import { EquipmentPreviewBar } from './EquipmentPreviewBar';
+
+type Company = {
+  id: string;
+  name: string;
+  vzon_id: string;
+  biz_no: string;
+  owner_name: string;
+  van: string;
+  merchant_count: number;
+  tid_count: number;
+  biz_type: string;
+  corp_name: string;
+  corp_no: string;
+  biz_category: string;
+  biz_item: string;
+  biz_status: string;
+  tax_type: string;
+  open_date: string;
+  close_date: string;
+  address: string;
+  tel: string;
+  mobile: string;
+  memo: string;
+  photos?: PhotoItem[];
+  lat?: number | null;
+  lng?: number | null;
+  is_precise?: boolean | null;
+  installed_equipments?: { name: string; category?: string; qty?: number; old?: boolean; contract?: string }[];
+  support_history?: { date?: string; type?: string; status?: string; charger?: string; summary?: string }[];
+};
+
+const EMPTY_FORM = {
+  name: '',
+  vzon_id: '',
+  biz_no: '',
+  owner_name: '',
+  van: '',
+  merchant_count: 1,
+  tid_count: 1,
+  biz_type: '개인',
+  corp_name: '',
+  corp_no: '',
+  biz_category: '',
+  biz_item: '',
+  biz_status: '계속사업자',
+  tax_type: '',
+  open_date: '',
+  close_date: '',
+  address: '',
+  tel: '',
+  mobile: '',
+  memo: '',
+  photos: [] as PhotoItem[]
+};
+
+const PHOTO_LABELS = ['사업자등록증', '명함', '간판', '기타'];
+const VAN_LIST = ['NICE', 'KICC', 'KPN', 'KIS', 'KFTC'];
+const SELECT_COLS =
+  'id, name, vzon_id, biz_no, owner_name, van, merchant_count, tid_count, biz_type, corp_name, corp_no, biz_category, biz_item, biz_status, tax_type, open_date, close_date, address, tel, mobile, memo, photos, lat, lng, is_precise, installed_equipments, support_history';
+
+function vanBadgeStyle(van: string) {
+  const v = (van || '').toUpperCase();
+  if (v === 'NICE') return { background: '#dbeafe', color: '#1d4ed8' };
+  if (v === 'KICC') return { background: '#f3e8ff', color: '#7e22ce' };
+  if (v === 'KPN') return { background: '#ccfbf1', color: '#0f766e' };
+  if (v === 'KIS') return { background: '#ffedd5', color: '#c2410c' };
+  if (v === 'KFTC') return { background: '#dcfce7', color: '#15803d' };
+  return { background: '#f3f4f6', color: '#374151' };
+}
+
+function cleanPhone(raw: string) {
+  return raw.replace(/[^0-9+]/g, '');
+}
+
+function pickField(row: Record<string, unknown>, keys: string[]): string {
+  for (const k of Object.keys(row)) {
+    const norm = k.replace(/\s+/g, '').toLowerCase();
+    if (keys.some((target) => norm === target)) {
+      const val = row[k];
+      if (val !== undefined && val !== null) return String(val).trim();
+    }
+  }
+  for (const k of Object.keys(row)) {
+    const norm = k.replace(/\s+/g, '').toLowerCase();
+    if (keys.some((target) => norm.includes(target))) {
+      const val = row[k];
+      if (val !== undefined && val !== null) return String(val).trim();
+    }
+  }
+  return '';
+}
+
+function parseDelimitedText(text: string): Record<string, string>[] {
+  const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n').filter((l) => l.trim().length > 0);
+  if (lines.length < 2) return [];
+  const delimiter = lines[0].includes('\t') ? '\t' : ',';
+
+  const splitLine = (line: string) => {
+    if (delimiter === '\t') return line.split('\t').map((s) => s.trim().replace(/^"|"$/g, ''));
+    const out: string[] = [];
+    let cur = '';
+    let inQ = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') { inQ = !inQ; continue; }
+      if (ch === ',' && !inQ) { out.push(cur.trim()); cur = ''; }
+      else cur += ch;
+    }
+    out.push(cur.trim());
+    return out;
+  };
+
+  const headers = splitLine(lines[0]);
+  const rows: Record<string, string>[] = [];
+  for (let i = 1; i < lines.length; i++) {
+    const cols = splitLine(lines[i]);
+    const obj: Record<string, string> = {};
+    headers.forEach((h, idx) => {
+      if (h) obj[h] = cols[idx] ?? '';
+    });
+    rows.push(obj);
+  }
+  return rows;
+}
+
+function cleanStatus(raw: string): string {
+  const s = raw.trim();
+  if (s === '계속사업자' || s === '폐업자' || s === '휴업자') return s;
+  return '';
+}
+
+export function CompanyTab(_props: { onOpenDay?: (date: string) => void; staleDays?: number }) {
+  const [companies, setCompanies] = useState<Company[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [photoTag, setPhotoTag] = useState('사업자등록증');
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [search, setSearch] = useState('');
+  const [vanFilter, setVanFilter] = useState<string>('ALL');
+  const [hideClosed, setHideClosed] = useState<boolean>(false);
+  const [uploadMsg, setUploadMsg] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState(60);
+  const [smsTarget, setSmsTarget] = useState<{ name: string; phone: string } | null>(null);
+  const [equipments, setEquipments] = useState<EquipmentItem[]>([]);
+  const excelInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const editFormRef = useRef<HTMLFormElement | null>(null);
+
+  const loadAll = async () => {
+    try {
+      if (!navigator.onLine) throw new Error('offline');
+      const cData = await fetchAllRows<Company>('companies', SELECT_COLS, 'name', true);
+      saveReadCache('companies_full', cData);
+      setCompanies(cData);
+    } catch {
+      setCompanies(await loadReadCache<Company[]>('companies_full', []));
+    }
+  };
+
+  const loadEquipments = async () => {
+    setEquipments(await fetchEquipmentsCached());
+  };
+
+  useEffect(() => {
+    loadAll();
+    loadEquipments();
+    const ch = supabase
+      .channel('realtime-companies-v53')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'companies' }, loadAll)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'equipments' }, loadEquipments)
+      .subscribe();
+    return () => {
+      supabase.removeChannel(ch);
+    };
+  }, []);
+
+  const downloadTemplate = () => {
+    const sampleRows = [
+      {
+        사업자ID: '100001',
+        사업자번호: '123-45-67890',
+        가맹점명: '(예시) 하람아이앤씨',
+        법인명: '',
+        사업자구분: '개인',
+        법인번호: '',
+        VAN사: 'NICE',
+        가맹점수: 1,
+        TID수: 2,
+        대표자명: '홍길동',
+        대표자연락처: '010-1234-5678',
+        업태: '도소매업',
+        종목: '전자상거래',
+        개업일자: '2024-01-01',
+        도로명주소: '경기도 파주시 예시로 123',
+        상세주소: '1층',
+        사업자상태: '계속사업자',
+        과세유형: '부가가치세 일반과세자',
+        폐업일자: '',
+        기타정보: '예시 행은 삭제 후 입력'
+      }
+    ];
+    const ws = XLSX.utils.json_to_sheet(sampleRows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, '가맹점목록');
+    XLSX.writeFile(wb, 'SideNote_가맹점상세양식.xlsx');
+  };
+
+  const handleJsonCoordSync = async (text: string) => {
+    const parsed = JSON.parse(text);
+    const arr: Record<string, any>[] = Array.isArray(parsed)
+      ? parsed
+      : parsed.merchants || parsed.data || parsed.items || [];
+    if (arr.length === 0) {
+      setUploadMsg('JSON 파일에 가맹점 데이터가 없습니다.');
+      return;
+    }
+
+    const byBiz = new Map<string, Company[]>();
+    const byVzon = new Map<string, Company[]>();
+    const byName = new Map<string, Company[]>();
+    for (const c of companies) {
+      const b = (c.biz_no || '').replace(/[^0-9]/g, '');
+      const v = (c.vzon_id || '').trim();
+      const n = c.name.trim().toLowerCase();
+      if (b) byBiz.set(b, [...(byBiz.get(b) || []), c]);
+      if (v) byVzon.set(v, [...(byVzon.get(v) || []), c]);
+      if (n) byName.set(n, [...(byName.get(n) || []), c]);
+    }
+
+    const isVzonFullSync = parsed?.type === 'vzon_full_sync' || arr.some((x) => Array.isArray(x.installedEquipments) || Array.isArray(x.supportHistory));
+    if (isVzonFullSync) {
+      const updates = new Map<string, Record<string, unknown>>();
+      for (const m of arr) {
+        const b = String(m.bizNo || m.biz_no || '').replace(/[^0-9]/g, '');
+        const v = String(m.bizId || m.vzon_id || '').trim();
+        const n = String(m.name || '').trim().toLowerCase();
+        const targets =
+          (b && byBiz.get(b)) ||
+          (v && byVzon.get(v)) ||
+          (n && byName.get(n)) ||
+          [];
+        for (const t of targets) {
+          updates.set(t.id, {
+            installed_equipments: Array.isArray(m.installedEquipments) ? m.installedEquipments : [],
+            support_history: Array.isArray(m.supportHistory) ? m.supportHistory : []
+          });
+        }
+      }
+      const list = Array.from(updates.entries());
+      if (list.length === 0) {
+        setUploadMsg('일치하는 가맹점을 찾지 못했습니다.');
+        return;
+      }
+      const BATCH = 25;
+      for (let i = 0; i < list.length; i += BATCH) {
+        setUploadMsg(`설치장비·지원이력 동기화 중... (${Math.min(i + BATCH, list.length)}/${list.length})`);
+        const resList = await Promise.all(
+          list.slice(i, i + BATCH).map(([id, data]) => supabase.from('companies').update(data).eq('id', id))
+        );
+        const err = resList.find((r) => r.error)?.error;
+        if (err) {
+          setUploadMsg(`동기화 오류: ${err.message} (SQL 업그레이드 v13 실행 여부를 확인하세요)`);
+          return;
+        }
+      }
+      setUploadMsg(`V-ZON 장비·지원이력 동기화 완료! ${list.length}곳 반영`);
+      await loadAll();
+      setTimeout(() => setUploadMsg(''), 5000);
+      return;
+    }
+
+    const updates = new Map<string, Record<string, unknown>>();
+    for (const m of arr) {
+      const lat = Number(m.lat);
+      const lng = Number(m.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+
+      const b = String(m.bizNo || m.biz_no || '').replace(/[^0-9]/g, '');
+      const v = String(m.bizId || m.vzon_id || '').trim();
+      const n = String(m.name || '').trim().toLowerCase();
+      const targets =
+        (b && byBiz.get(b)) ||
+        (v && byVzon.get(v)) ||
+        (n && byName.get(n)) ||
+        [];
+
+      for (const t of targets) {
+        updates.set(t.id, {
+          lat,
+          lng,
+          is_precise: Boolean(m.isPrecise ?? m.is_precise ?? true),
+          sido: String(m.sido || ''),
+          road_addr: String(m.roadAddr || m.road_addr || ''),
+          jibun_addr: String(m.jibunAddr || m.jibun_addr || ''),
+          detail_addr: String(m.detailAddr || m.detail_addr || '')
+        });
+      }
+    }
+
+    const list = Array.from(updates.entries());
+    if (list.length === 0) {
+      setUploadMsg('일치하는 가맹점을 찾지 못했습니다. 먼저 V-ZON CSV/엑셀을 올려주세요.');
+      return;
+    }
+
+    const BATCH = 25;
+    for (let i = 0; i < list.length; i += BATCH) {
+      setUploadMsg(`지도 좌표 동기화 중... (${Math.min(i + BATCH, list.length)}/${list.length})`);
+      const resList = await Promise.all(
+        list.slice(i, i + BATCH).map(([id, data]) => supabase.from('companies').update(data).eq('id', id))
+      );
+      const err = resList.find((r) => r.error)?.error;
+      if (err) {
+        setUploadMsg(`좌표 저장 오류: ${err.message} (SQL 업그레이드 v11 실행 여부를 확인하세요)`);
+        return;
+      }
+    }
+
+    setUploadMsg(`지도 좌표 동기화 완료! ${list.length}곳 좌표 반영`);
+    await loadAll();
+    setTimeout(() => setUploadMsg(''), 5000);
+  };
+
+  const handleExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadMsg('파일 분석 중...');
+    try {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.json')) {
+        const text = await file.text();
+        await handleJsonCoordSync(text);
+        return;
+      }
+
+      const buf = await file.arrayBuffer();
+      let rows: Record<string, unknown>[] = [];
+
+      if (lower.endsWith('.csv') || lower.endsWith('.tsv') || lower.endsWith('.txt')) {
+        let decoded = '';
+        try {
+          decoded = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+        } catch {
+          decoded = new TextDecoder('euc-kr').decode(buf);
+        }
+        rows = parseDelimitedText(decoded);
+      } else {
+        const wb = XLSX.read(buf, { type: 'array' });
+        rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[wb.SheetNames[0]], { defval: '' });
+      }
+
+      if (rows.length === 0) {
+        setUploadMsg('파일에 데이터가 없습니다.');
+        return;
+      }
+
+      const byExact = new Map<string, Company>();
+      const byBizOrName = new Map<string, Company>();
+      for (const c of companies) {
+        const b = (c.biz_no || '').replace(/[^0-9]/g, '');
+        const n = c.name.trim().toLowerCase();
+        const v = (c.van || '').trim().toUpperCase();
+        if (b && v) byExact.set(`${b}_${v}`, c);
+        byExact.set(`${n}_${v}`, c);
+        if (!v) {
+          if (b) byBizOrName.set(b, c);
+          byBizOrName.set(n, c);
+        }
+      }
+
+      const toInsert: Record<string, unknown>[] = [];
+      const toUpdate: { id: string; data: Record<string, unknown> }[] = [];
+      const seenNew = new Set<string>();
+
+      for (const r of rows) {
+        const name = pickField(r, ['가맹점명', '상호명', '상호', '업체명', '거래처명', 'name']);
+        if (!name || name.startsWith('(예시)')) continue;
+
+        const bizNo = pickField(r, ['사업자번호', '사업자등록번호', 'biz_no']);
+        const van = pickField(r, ['van사', 'van', '밴사']).toUpperCase();
+        const road = pickField(r, ['도로명주소', '주소', '소재지', 'address']);
+        const jibun = pickField(r, ['지번주소']);
+        const detail = pickField(r, ['상세주소']);
+        const fullAddr = [road || jibun, detail].filter(Boolean).join(' ').trim();
+        const rawContact = pickField(r, ['대표자연락처', '핸드폰번호', '휴대폰번호', '휴대폰']);
+        const rawTel = pickField(r, ['대표번호', '전화번호', 'tel']);
+        const isMobile = rawContact.replace(/[^0-9]/g, '').startsWith('01');
+
+        const payload: Record<string, unknown> = {
+          name,
+          vzon_id: pickField(r, ['사업자id', 'vzon_id']),
+          biz_no: bizNo,
+          owner_name: pickField(r, ['대표자명', '사업자명', '대표자']),
+          van,
+          merchant_count: Math.max(1, parseInt(pickField(r, ['가맹점수']), 10) || 1),
+          tid_count: Math.max(1, parseInt(pickField(r, ['tid수', '단말기수']), 10) || 1),
+          biz_type: pickField(r, ['사업자구분']),
+          corp_name: pickField(r, ['법인명']),
+          corp_no: pickField(r, ['법인번호']),
+          biz_category: pickField(r, ['업태']),
+          biz_item: pickField(r, ['종목']),
+          biz_status: cleanStatus(pickField(r, ['사업자상태'])),
+          tax_type: pickField(r, ['과세유형']),
+          open_date: pickField(r, ['개업일자']),
+          close_date: pickField(r, ['폐업일자']),
+          address: fullAddr,
+          tel: rawTel || (!isMobile ? rawContact : ''),
+          mobile: isMobile ? rawContact : pickField(r, ['핸드폰번호', '휴대폰번호']),
+          memo: pickField(r, ['기타정보', '비고', '메모'])
+        };
+
+        const bKey = bizNo.replace(/[^0-9]/g, '');
+        const nKey = name.toLowerCase();
+        const match =
+          (bKey && van ? byExact.get(`${bKey}_${van}`) : undefined) ||
+          byExact.get(`${nKey}_${van}`) ||
+          (bKey ? byBizOrName.get(bKey) : undefined) ||
+          byBizOrName.get(nKey);
+
+        if (match) {
+          toUpdate.push({ id: match.id, data: payload });
+          byBizOrName.delete(bKey);
+          byBizOrName.delete(nKey);
+        } else {
+          const dedupKey = `${bKey || nKey}_${van}`;
+          if (seenNew.has(dedupKey)) continue;
+          seenNew.add(dedupKey);
+          toInsert.push(payload);
+        }
+      }
+
+      const CHUNK = 500;
+      for (let i = 0; i < toInsert.length; i += CHUNK) {
+        setUploadMsg(`신규 등록 중... (${Math.min(i + CHUNK, toInsert.length)}/${toInsert.length})`);
+        const { error } = await supabase.from('companies').insert(toInsert.slice(i, i + CHUNK));
+        if (error) { setUploadMsg(`오류: ${error.message}`); return; }
+      }
+
+      const BATCH = 20;
+      for (let i = 0; i < toUpdate.length; i += BATCH) {
+        setUploadMsg(`기존 가맹점 업데이트 중... (${Math.min(i + BATCH, toUpdate.length)}/${toUpdate.length})`);
+        await Promise.all(
+          toUpdate.slice(i, i + BATCH).map((u) => supabase.from('companies').update(u.data).eq('id', u.id))
+        );
+      }
+
+      setUploadMsg(`완료! 신규 ${toInsert.length}건 추가 · 기존 ${toUpdate.length}건 업데이트`);
+      await loadAll();
+      setTimeout(() => setUploadMsg(''), 5000);
+    } catch (err: any) {
+      setUploadMsg(`파일 처리 오류: ${err?.message || '양식을 확인해 주세요.'}`);
+    }
+  };
+
+  const handleCompanyPhotoPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+    setUploadingPhoto(true);
+    try {
+      const added: PhotoItem[] = [];
+      for (const f of files) added.push(await uploadCompressedPhoto(f, 'companies', photoTag));
+      setForm((prev) => ({ ...prev, photos: [...prev.photos, ...added] }));
+    } catch {
+      alert('사진 업로드 실패. 네트워크를 확인해 주세요.');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const saveCompany = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.name.trim()) return;
+    const payload = { ...form, name: form.name.trim(), van: form.van.trim().toUpperCase() };
+    if (editingId) {
+      await supabase.from('companies').update(payload).eq('id', editingId);
+    } else {
+      await safeInsert('companies', payload, `업체 등록: ${payload.name}`);
+    }
+    setForm(EMPTY_FORM);
+    setEditingId(null);
+    setFormOpen(false);
+    loadAll();
+  };
+
+  useEffect(() => {
+    if (editingId && editFormRef.current) {
+      editFormRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [editingId]);
+
+  const startEdit = (c: Company) => {
+    setFormOpen(false);
+    setEditingId(c.id);
+    setForm({
+      name: c.name || '',
+      vzon_id: c.vzon_id || '',
+      biz_no: c.biz_no || '',
+      owner_name: c.owner_name || '',
+      van: c.van || '',
+      merchant_count: c.merchant_count || 1,
+      tid_count: c.tid_count || 1,
+      biz_type: c.biz_type || '개인',
+      corp_name: c.corp_name || '',
+      corp_no: c.corp_no || '',
+      biz_category: c.biz_category || '',
+      biz_item: c.biz_item || '',
+      biz_status: c.biz_status || '계속사업자',
+      tax_type: c.tax_type || '',
+      open_date: c.open_date || '',
+      close_date: c.close_date || '',
+      address: c.address || '',
+      tel: c.tel || '',
+      mobile: c.mobile || '',
+      memo: c.memo || '',
+      photos: c.photos || []
+    });
+  };
+
+  const removeCompany = async (id: string) => {
+    await supabase.from('companies').delete().eq('id', id);
+    if (selectedId === id) setSelectedId(null);
+    loadAll();
+  };
+
+  const coordCount = companies.filter((c) => c.lat != null && c.lng != null).length;
+
+  const filtered = companies.filter((c) => {
+    if (hideClosed && c.biz_status === '폐업자') return false;
+    if (vanFilter !== 'ALL' && (c.van || '').toUpperCase() !== vanFilter) return false;
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    const text = `${c.name} ${c.van} ${c.biz_no} ${c.owner_name} ${c.corp_name} ${c.biz_category} ${c.biz_item} ${c.address} ${c.tel} ${c.mobile} ${c.memo} ${c.vzon_id}`.toLowerCase();
+    return text.includes(q);
+  });
+
+  return (
+    <div className="panel">
+      <div style={{ display: 'flex', gap: 6 }}>
+        <input value={search} onChange={(e) => { setSearch(e.target.value); setVisibleLimit(60); }} placeholder="가맹점·VAN사·사업자번호·대표자·업종·주소 검색..." style={{ flex: 1, fontSize: 12, padding: '7px 10px' }} />
+        <button className="btn-primary" onClick={() => { setEditingId(null); setForm(EMPTY_FORM); setFormOpen((v) => !v); }}>
+          {formOpen && !editingId ? '닫기' : '+ 등록'}
+        </button>
+      </div>
+
+      {/* VAN사 필터 바 */}
+      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
+        {['ALL', ...VAN_LIST].map((v) => (
+          <button
+            key={v}
+            onClick={() => { setVanFilter(v); setVisibleLimit(60); }}
+            style={{
+              fontSize: 11,
+              padding: '3px 8px',
+              borderRadius: 999,
+              fontWeight: 700,
+              background: vanFilter === v ? 'var(--accent)' : '#f3f4f6',
+              color: vanFilter === v ? '#fff' : '#374151'
+            }}
+          >
+            {v === 'ALL' ? '전체 VAN' : v}
+          </button>
+        ))}
+        <label style={{ fontSize: 11, color: '#4b5563', display: 'inline-flex', alignItems: 'center', gap: 3, marginLeft: 'auto', cursor: 'pointer' }}>
+          <input type="checkbox" checked={hideClosed} onChange={(e) => setHideClosed(e.target.checked)} />
+          폐업 제외
+        </label>
+      </div>
+
+      {/* 건수 + CSV/엑셀/JSON 좌표동기화 버튼 */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 5 }}>
+        <span style={{ fontSize: 11, color: '#6b7280', fontWeight: 600 }}>
+          조회 {filtered.length}곳 / 전체 {companies.length}곳 {coordCount > 0 ? `· 📍${coordCount}` : ''}
+        </span>
+        <div style={{ display: 'flex', gap: 4 }}>
+          <button type="button" onClick={downloadTemplate} style={{ fontSize: 11, padding: '4px 8px', borderRadius: 7, background: '#fff', border: '1px solid #d1d5db', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+            <Download size={11} /> 양식
+          </button>
+          <button type="button" onClick={() => excelInputRef.current?.click()} title="V-ZON 엑셀/CSV 또는 지도 좌표용 merchants.json 업로드" style={{ fontSize: 11, padding: '4px 8px', borderRadius: 7, background: 'var(--accent-soft)', border: '1px solid var(--accent-border)', color: 'var(--accent)', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}>
+            <Upload size={11} /> CSV/엑셀/JSON
+          </button>
+          <input ref={excelInputRef} type="file" accept=".csv,.tsv,.txt,.xlsx,.xls,.json" onChange={handleExcelUpload} style={{ display: 'none' }} />
+        </div>
+      </div>
+
+      {uploadMsg && <div style={{ fontSize: 12, padding: '7px 10px', borderRadius: 8, background: 'var(--accent-soft)', color: 'var(--accent)', fontWeight: 600 }}>{uploadMsg}</div>}
+
+      <input ref={photoInputRef} type="file" accept="image/*" multiple onChange={handleCompanyPhotoPick} style={{ display: 'none' }} />
+
+      {formOpen && !editingId && (
+        <form className="card" onSubmit={saveCompany} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ fontSize: 12, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 4 }}>
+            <Building2 size={14} /> {editingId ? '가맹점 상세 수정' : '새 가맹점 등록'}
+          </div>
+          <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="가맹점명(상호) *" required style={{ fontSize: 12 }} />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 5 }}>
+            <select value={form.van} onChange={(e) => setForm({ ...form, van: e.target.value })} style={{ fontSize: 12, padding: '5px 6px' }}>
+              <option value="">VAN사</option>
+              {VAN_LIST.map((v) => <option key={v} value={v}>{v}</option>)}
+            </select>
+            <input type="number" min={1} value={form.tid_count} onChange={(e) => setForm({ ...form, tid_count: Number(e.target.value) })} placeholder="TID수" style={{ fontSize: 12 }} />
+            <select value={form.biz_status} onChange={(e) => setForm({ ...form, biz_status: e.target.value })} style={{ fontSize: 12, padding: '5px 6px' }}>
+              <option value="계속사업자">계속사업자</option>
+              <option value="휴업자">휴업자</option>
+              <option value="폐업자">폐업자</option>
+            </select>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+            <input value={form.biz_no} onChange={(e) => setForm({ ...form, biz_no: e.target.value })} placeholder="사업자번호" style={{ fontSize: 12 }} />
+            <input value={form.owner_name} onChange={(e) => setForm({ ...form, owner_name: e.target.value })} placeholder="대표자명" style={{ fontSize: 12 }} />
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+            <input value={form.biz_category} onChange={(e) => setForm({ ...form, biz_category: e.target.value })} placeholder="업태" style={{ fontSize: 12 }} />
+            <input value={form.biz_item} onChange={(e) => setForm({ ...form, biz_item: e.target.value })} placeholder="종목" style={{ fontSize: 12 }} />
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+            <input value={form.corp_name} onChange={(e) => setForm({ ...form, corp_name: e.target.value })} placeholder="법인명 (선택)" style={{ fontSize: 12 }} />
+            <input value={form.tax_type} onChange={(e) => setForm({ ...form, tax_type: e.target.value })} placeholder="과세유형" style={{ fontSize: 12 }} />
+          </div>
+          <input value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} placeholder="도로명 + 상세주소" style={{ fontSize: 12 }} />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+            <input value={form.tel} onChange={(e) => setForm({ ...form, tel: e.target.value })} placeholder="대표번호" style={{ fontSize: 12 }} />
+            <input value={form.mobile} onChange={(e) => setForm({ ...form, mobile: e.target.value })} placeholder="대표자 휴대폰" style={{ fontSize: 12 }} />
+          </div>
+          <textarea rows={2} value={form.memo} onChange={(e) => setForm({ ...form, memo: e.target.value })} placeholder="기타 메모" style={{ fontSize: 12 }} />
+
+          <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+            <select value={photoTag} onChange={(e) => setPhotoTag(e.target.value)} style={{ fontSize: 11, padding: '5px 7px' }}>
+              {PHOTO_LABELS.map((l) => <option key={l} value={l}>{l}</option>)}
+            </select>
+            <button type="button" className="btn-ghost" onClick={() => photoInputRef.current?.click()} disabled={uploadingPhoto} style={{ border: '1px solid #d1d5db', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <Camera size={13} /> {uploadingPhoto ? '압축중...' : '사진 추가'}
+            </button>
+          </div>
+          <PhotoStrip photos={form.photos} onRemove={(idx) => setForm((prev) => ({ ...prev, photos: prev.photos.filter((_, i) => i !== idx) }))} />
+
+          <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', marginTop: 4 }}>
+            <button type="button" className="btn-ghost" onClick={() => { setFormOpen(false); setEditingId(null); }}>취소</button>
+            <button className="btn-primary" type="submit">{editingId ? '수정 저장' : '저장'}</button>
+          </div>
+        </form>
+      )}
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+        {filtered.slice(0, visibleLimit).map((c) => {
+          if (editingId === c.id) {
+            return (
+              <form
+                key={c.id}
+                ref={editFormRef}
+                className="card"
+                onSubmit={saveCompany}
+                style={{ display: 'flex', flexDirection: 'column', gap: 6, border: '2px solid var(--accent)', background: 'var(--accent-soft)' }}
+              >
+                <div style={{ fontSize: 12, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 4, color: 'var(--accent)' }}>
+                  <Building2 size={14} /> 가맹점 수정 중 · {form.name}
+                </div>
+                <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="가맹점명(상호) *" required style={{ fontSize: 12, background: '#fff' }} />
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 5 }}>
+                  <select value={form.van} onChange={(e) => setForm({ ...form, van: e.target.value })} style={{ fontSize: 12, padding: '5px 6px', background: '#fff' }}>
+                    <option value="">VAN사</option>
+                    {VAN_LIST.map((v) => <option key={v} value={v}>{v}</option>)}
+                  </select>
+                  <input type="number" min={1} value={form.tid_count} onChange={(e) => setForm({ ...form, tid_count: Number(e.target.value) })} placeholder="TID수" style={{ fontSize: 12, background: '#fff' }} />
+                  <select value={form.biz_status} onChange={(e) => setForm({ ...form, biz_status: e.target.value })} style={{ fontSize: 12, padding: '5px 6px', background: '#fff' }}>
+                    <option value="계속사업자">계속사업자</option>
+                    <option value="휴업자">휴업자</option>
+                    <option value="폐업자">폐업자</option>
+                  </select>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  <input value={form.biz_no} onChange={(e) => setForm({ ...form, biz_no: e.target.value })} placeholder="사업자번호" style={{ fontSize: 12, background: '#fff' }} />
+                  <input value={form.owner_name} onChange={(e) => setForm({ ...form, owner_name: e.target.value })} placeholder="대표자명" style={{ fontSize: 12, background: '#fff' }} />
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  <input value={form.biz_category} onChange={(e) => setForm({ ...form, biz_category: e.target.value })} placeholder="업태" style={{ fontSize: 12, background: '#fff' }} />
+                  <input value={form.biz_item} onChange={(e) => setForm({ ...form, biz_item: e.target.value })} placeholder="종목" style={{ fontSize: 12, background: '#fff' }} />
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  <input value={form.corp_name} onChange={(e) => setForm({ ...form, corp_name: e.target.value })} placeholder="법인명 (선택)" style={{ fontSize: 12, background: '#fff' }} />
+                  <input value={form.tax_type} onChange={(e) => setForm({ ...form, tax_type: e.target.value })} placeholder="과세유형" style={{ fontSize: 12, background: '#fff' }} />
+                </div>
+                <input value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} placeholder="도로명 + 상세주소" style={{ fontSize: 12, background: '#fff' }} />
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  <input value={form.tel} onChange={(e) => setForm({ ...form, tel: e.target.value })} placeholder="대표번호" style={{ fontSize: 12, background: '#fff' }} />
+                  <input value={form.mobile} onChange={(e) => setForm({ ...form, mobile: e.target.value })} placeholder="대표자 휴대폰" style={{ fontSize: 12, background: '#fff' }} />
+                </div>
+                <textarea rows={2} value={form.memo} onChange={(e) => setForm({ ...form, memo: e.target.value })} placeholder="기타 메모" style={{ fontSize: 12, background: '#fff' }} />
+                <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+                  <select value={photoTag} onChange={(e) => setPhotoTag(e.target.value)} style={{ fontSize: 11, padding: '5px 7px', background: '#fff' }}>
+                    {PHOTO_LABELS.map((l) => <option key={l} value={l}>{l}</option>)}
+                  </select>
+                  <button type="button" className="btn-ghost" onClick={() => photoInputRef.current?.click()} disabled={uploadingPhoto} style={{ border: '1px solid #d1d5db', background: '#fff', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <Camera size={13} /> {uploadingPhoto ? '압축중...' : '사진 추가'}
+                  </button>
+                </div>
+                <PhotoStrip photos={form.photos} onRemove={(idx) => setForm((prev) => ({ ...prev, photos: prev.photos.filter((_, i) => i !== idx) }))} />
+                <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', marginTop: 4 }}>
+                  <button type="button" className="btn-ghost" onClick={() => { setEditingId(null); setForm(EMPTY_FORM); }}>취소</button>
+                  <button className="btn-primary" type="submit">수정 저장</button>
+                </div>
+              </form>
+            );
+          }
+          const isClosed = c.biz_status === '폐업자';
+          const isSel = selectedId === c.id;
+          const primaryPhone = c.mobile || c.tel || '';
+          const encodedAddr = encodeURIComponent(c.address || c.name);
+          const vStyle = vanBadgeStyle(c.van);
+          const hasCoord = c.lat != null && c.lng != null;
+          return (
+            <div
+              key={c.id}
+              className="card"
+              onClick={() => setSelectedId(isSel ? null : c.id)}
+              style={{
+                cursor: 'pointer',
+                opacity: isClosed ? 0.65 : 1,
+                borderColor: isSel ? 'var(--accent)' : '#e5e7eb'
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 5 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', minWidth: 0 }}>
+                  <strong style={{ fontSize: 13 }}>{c.name}</strong>
+                  {hasCoord && <span title="지도 좌표 연동됨" style={{ color: '#2563eb', display: 'inline-flex' }}><MapPin size={11} /></span>}
+                  {c.van && <span style={{ ...vStyle, fontSize: 10, fontWeight: 800, padding: '1px 6px', borderRadius: 6 }}>{c.van}</span>}
+                  {c.tid_count > 0 && <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 5px', borderRadius: 6, background: '#f3f4f6', color: '#374151' }}>TID {c.tid_count}</span>}
+                  {isClosed && <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 5px', borderRadius: 6, background: '#fee2e2', color: '#dc2626' }}>폐업</span>}
+                  {c.biz_status === '휴업자' && <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 5px', borderRadius: 6, background: '#fef3c7', color: '#b45309' }}>휴업</span>}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+                  <button className="btn-ghost" title="수정" onClick={(e) => { e.stopPropagation(); startEdit(c); }}><Pencil size={13} /></button>
+                  <button className="btn-ghost" title="삭제" onClick={(e) => { e.stopPropagation(); removeCompany(c.id); }}><Trash2 size={13} /></button>
+                </div>
+              </div>
+
+              <div style={{ fontSize: 11, color: '#6b7280', marginTop: 3 }}>
+                {[c.owner_name, c.biz_no, [c.biz_category, c.biz_item].filter(Boolean).join('/')].filter(Boolean).join(' · ')}
+              </div>
+              {c.address && <div style={{ fontSize: 11, color: '#4b5563', marginTop: 2 }}>{c.address}</div>}
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 6 }} onClick={(e) => e.stopPropagation()}>
+                {c.tel && (
+                  <a href={`tel:${cleanPhone(c.tel)}`} style={{ fontSize: 11, padding: '3px 7px', borderRadius: 999, background: 'var(--accent-soft)', color: 'var(--accent)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}>
+                    <Phone size={11} /> {c.tel}
+                  </a>
+                )}
+                {c.mobile && (
+                  <a href={`tel:${cleanPhone(c.mobile)}`} style={{ fontSize: 11, padding: '3px 7px', borderRadius: 999, background: 'var(--accent-soft)', color: 'var(--accent)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}>
+                    <Phone size={11} /> {c.mobile}
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSmsTarget({ name: c.name, phone: primaryPhone })}
+                  style={{ fontSize: 11, padding: '3px 7px', borderRadius: 999, background: '#ecfdf5', color: '#047857', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}
+                >
+                  <MessageSquare size={11} /> 문자
+                </button>
+                {c.address && (
+                  <>
+                    <a href={`https://map.naver.com/v5/search/${encodedAddr}`} target="_blank" rel="noreferrer" style={{ fontSize: 11, padding: '3px 7px', borderRadius: 999, background: '#f0fdf4', color: '#15803d', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}>
+                      <Navigation size={10} /> 네이버
+                    </a>
+                    <a href={`https://map.kakao.com/link/search/${encodedAddr}`} target="_blank" rel="noreferrer" style={{ fontSize: 11, padding: '3px 7px', borderRadius: 999, background: '#fefce8', color: '#a16207', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}>
+                      카카오
+                    </a>
+                    <a
+                      href={hasCoord ? `tmap://route?goalname=${encodeURIComponent(c.name)}&goalx=${c.lng}&goaly=${c.lat}` : `tmap://search?name=${encodedAddr}`}
+                      style={{ fontSize: 11, padding: '3px 7px', borderRadius: 999, background: '#eef2ff', color: '#4338ca', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}
+                    >
+                      티맵
+                    </a>
+                  </>
+                )}
+              </div>
+
+              {c.memo && <div style={{ fontSize: 11, color: '#4b5563', marginTop: 4 }}>{c.memo}</div>}
+              {c.installed_equipments && c.installed_equipments.length > 0 && (
+                <div style={{ fontSize: 11, color: '#1e3a8a', marginTop: 4, display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                  {c.installed_equipments.map((eq, idx) => (
+                    <span key={idx} style={{ background: '#eff6ff', border: '1px solid #bfdbfe', padding: '1px 6px', borderRadius: 5, fontSize: 10, fontWeight: 600 }}>
+                      📦 {eq.name}{eq.qty && eq.qty > 1 ? ` ×${eq.qty}` : ''}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <EquipmentPreviewBar
+                text={`${c.memo || ''} ${(c.installed_equipments || []).map((x) => x.name).join(' ')}`}
+                equipments={equipments}
+                onUpdated={loadEquipments}
+              />
+              <PhotoStrip photos={c.photos} />
+
+              {isSel && (
+                <div style={{ marginTop: 8, padding: 8, borderRadius: 8, background: 'var(--accent-soft)', fontSize: 11, color: '#374151', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                  <div><strong>VAN사:</strong> {c.van || '-'}</div>
+                  <div><strong>TID / 가맹점:</strong> {c.tid_count || 1}대 / {c.merchant_count || 1}개</div>
+                  <div><strong>구분/상태:</strong> {c.biz_type || '-'} · {c.biz_status || '-'}</div>
+                  <div><strong>과세유형:</strong> {c.tax_type || '-'}</div>
+                  {c.corp_name && <div><strong>법인명:</strong> {c.corp_name}</div>}
+                  {c.vzon_id && <div><strong>사업자ID:</strong> {c.vzon_id}</div>}
+                  {c.open_date && <div><strong>개업일:</strong> {c.open_date}</div>}
+                  {c.close_date && <div style={{ color: '#dc2626' }}><strong>폐업일:</strong> {c.close_date}</div>}
+                  {c.support_history && c.support_history.length > 0 && (
+                    <div style={{ gridColumn: '1 / -1', marginTop: 4, paddingTop: 5, borderTop: '1px solid var(--accent-border)', maxHeight: 260, overflowY: 'auto' }}>
+                      <strong style={{ display: 'block', marginBottom: 4 }}>🛠️ 지원 이력 ({c.support_history.length}건)</strong>
+                      {c.support_history.map((h, hi) => (
+                        <div key={hi} style={{ marginBottom: 6, padding: '5px 7px', borderRadius: 6, background: '#fff', border: '1px solid #e5e7eb', lineHeight: 1.45, color: '#374151' }}>
+                          <div style={{ fontSize: 10, marginBottom: 2 }}>
+                            <span style={{ fontWeight: 700, color: 'var(--accent)' }}>{h.date || ''}</span>
+                            {h.type ? ` [${h.type}]` : ''}
+                            {h.charger ? ` · ${h.charger}` : ''}
+                            {h.status ? ` (${h.status})` : ''}
+                          </div>
+                          <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 11 }}>{h.summary || '-'}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {filtered.length > visibleLimit && (
+        <button className="btn-ghost" onClick={() => setVisibleLimit((n) => n + 60)} style={{ border: '1px solid #d1d5db', padding: '8px 0', fontWeight: 600 }}>
+          더 보기 ({visibleLimit} / {filtered.length})
+        </button>
+      )}
+
+      {smsTarget && (
+        <SmsModal
+          rawStoreName={smsTarget.name}
+          initialPhone={smsTarget.phone}
+          onClose={() => setSmsTarget(null)}
+        />
+      )}
+    </div>
+  );
+}

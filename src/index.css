@@ -1,0 +1,228 @@
+:root {
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: #eff6ff;
+  --accent-border: #bfdbfe;
+  --rail-bg: #111827;
+  --rail-hover: #1f2937;
+  --bg-surface: #f8fafc;
+  --base-font-size: 13px;
+  --app-font: 'Pretendard', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(107, 114, 128, 0.28);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+html, body, #root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  font-family: var(--app-font);
+  font-size: var(--base-font-size);
+  background: transparent;
+  color: #111827;
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  font: inherit;
+}
+
+input, textarea, select {
+  font: inherit;
+  border: 1px solid #d1d5db;
+  border-radius: 9px;
+  padding: 8px 10px;
+  outline: none;
+  background: #ffffff;
+  color: #111827;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+input:focus, textarea:focus, select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+@media (max-width: 600px) {
+  input, textarea, select {
+    font-size: 16px;
+  }
+}
+
+.dock-shell {
+  display: flex;
+  height: 100vh;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.dock-shell.desktop {
+  border-radius: 16px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(17, 24, 39, 0.14);
+}
+
+.dock-rail {
+  width: 72px;
+  flex-shrink: 0;
+  background: var(--rail-bg);
+  color: #f9fafb;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 10px 6px;
+  gap: 5px;
+  user-select: none;
+  overflow-y: auto;
+}
+
+.rail-btn {
+  width: 56px;
+  min-height: 44px;
+  border-radius: 12px;
+  color: #9ca3af;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 11px;
+  transition: background 0.15s, color 0.15s, transform 0.1s;
+}
+
+.rail-btn:hover {
+  background: var(--rail-hover);
+  color: #ffffff;
+}
+
+.rail-btn.active {
+  background: var(--accent);
+  color: #ffffff;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.18);
+}
+
+.dock-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--bg-surface);
+}
+
+.mobile-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  background: var(--bg-surface);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.mobile-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  background: var(--rail-bg);
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.mobile-nav {
+  display: flex;
+  background: #ffffff;
+  border-top: 1px solid #e5e7eb;
+  padding: 6px 4px;
+}
+
+.mobile-nav button {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 6px 2px;
+  font-size: 11px;
+  color: #6b7280;
+}
+
+.mobile-nav button.active {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.panel {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.card {
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 13px;
+  padding: 13px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.btn-primary {
+  background: var(--accent);
+  color: #ffffff;
+  border-radius: 9px;
+  padding: 8px 13px;
+  font-weight: 600;
+  font-size: 12px;
+  transition: background 0.15s;
+}
+
+.btn-primary:hover {
+  background: var(--accent-hover);
+}
+
+.btn-ghost {
+  color: #6b7280;
+  padding: 4px 8px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+
+.btn-ghost:hover {
+  background: #f3f4f6;
+  color: #111827;
+}
+
+/* v3.6 no-horizontal-scroll */
+html, body, #root, .dock-shell, .dock-main, .mobile-shell, .panel {
+  max-width: 100%;
+  overflow-x: hidden !important;
+}
+
+.card, .card div, .card span, .card p {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  min-width: 0;
+}
+
+input, textarea, select {
+  max-width: 100%;
+  min-width: 0;
+}
