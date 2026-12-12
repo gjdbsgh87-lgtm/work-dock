@@ -125,21 +125,44 @@ export async function diagnoseAsWithGemini(params: {
     dbContext
   ].join('\n');
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-      contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-      generationConfig: {
-        temperature: 0.2,
-        responseMimeType: 'application/json'
-      }
-    })
+  const MODEL_CACHE_KEY = 'sidenote_gemini_working_model';
+  const cachedModel = (() => {
+    try { return (localStorage.getItem(MODEL_CACHE_KEY) || '').trim(); } catch { return ''; }
+  })();
+  const candidates = Array.from(
+    new Set([
+      ...(cachedModel ? [cachedModel] : []),
+      'gemini-3.8-flash',
+      'gemini-3.5-flash-lite',
+      'gemini-flash-latest',
+      'gemini-3.7-flash',
+      'gemini-3.6-flash'
+    ])
+  );
+
+  const reqBody = JSON.stringify({
+    systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+    contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+    generationConfig: {
+      temperature: 0.2,
+      responseMimeType: 'application/json'
+    }
   });
 
-  if (!res.ok) {
+  let data: any = null;
+  let lastErr = '';
+  for (const model of candidates) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: reqBody
+    });
+    if (res.ok) {
+      try { localStorage.setItem(MODEL_CACHE_KEY, model); } catch {}
+      data = await res.json();
+      break;
+    }
     const errText = await res.text().catch(() => '');
     if (res.status === 429) {
       throw new Error('Gemini 무료 요청 한도에 잠시 도달했습니다. 1분 후 다시 시도해 주세요.');
@@ -147,10 +170,16 @@ export async function diagnoseAsWithGemini(params: {
     if (res.status === 400 || res.status === 403) {
       throw new Error('Gemini API 키가 유효하지 않거나 권한이 없습니다. 설정(⚙️)에서 키를 확인해 주세요.');
     }
-    throw new Error(`AI 분석 요청 실패 (${res.status}): ${errText.slice(0, 120)}`);
+    lastErr = `(${model} ${res.status}): ${errText.slice(0, 120)}`;
+    if (res.status === 404 || res.status === 503) {
+      continue; // 구모델 단종 또는 일시 혼잡 시 다음 최신 Flash 모델로 자동 전환
+    }
+    throw new Error(`AI 분석 요청 실패 ${lastErr}`);
   }
 
-  const data = await res.json();
+  if (!data) {
+    throw new Error(`사용 가능한 Gemini Flash 모델을 찾지 못했습니다. ${lastErr}`);
+  }
   const rawText: string =
     data?.candidates?.[0]?.content?.parts
       ?.map((p: any) => p?.text || '')
