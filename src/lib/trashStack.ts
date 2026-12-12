@@ -1,6 +1,6 @@
 import { supabase } from './supabase';
 
-export type TrashTable = 'calendar_events' | 'visit_logs' | 'memos' | 'companies' | 'equipments';
+export type TrashTable = 'calendar_events' | 'visit_logs' | 'memos' | 'companies' | 'equipments' | 'as_guides';
 
 export type TrashItem = {
   trashId: string;

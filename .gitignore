@@ -6,3 +6,5 @@ release/
 .env.*
 *.log
 *.zip
+*_seed.sql
+sidenote_v65_as_guides_seed.sql

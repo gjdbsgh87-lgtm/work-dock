@@ -3,10 +3,11 @@ import { Search, X } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { fetchAllRows } from '../lib/fetchAll';
 import { EquipmentItem, fetchEquipmentsCached, normalizeEquipKey } from '../lib/equipmentMatch';
+import { AsGuideItem, fetchAsGuidesCached } from '../lib/asGuideMatch';
 import { PhotoItem } from '../lib/imageUpload';
 import { PhotoStrip } from './PhotoStrip';
 
-type SearchKind = '업무기록' | '일정' | '업체' | '장비' | '메모';
+type SearchKind = 'A/S대응' | '업무기록' | '일정' | '업체' | '장비' | '메모';
 
 type SearchHit = {
   kind: SearchKind;
@@ -34,7 +35,7 @@ export function SearchModal({
     (async () => {
       setLoading(true);
       try {
-        const [memoRes, recRes, calRes, comps, equips] = await Promise.all([
+        const [memoRes, recRes, calRes, comps, equips, asRes] = await Promise.all([
           supabase.from('memos').select('content, photos, updated_at').order('updated_at', { ascending: false }),
           supabase.from('visit_logs').select('visit_date, work_type, summary, photos, companies(name)').order('visit_date', { ascending: false }).limit(1000),
           supabase.from('calendar_events').select('event_date, title, memo, done').order('event_date', { ascending: false }).limit(1000),
@@ -44,10 +45,24 @@ export function SearchModal({
             'name',
             true
           ),
-          fetchEquipmentsCached()
+          fetchEquipmentsCached(),
+          fetchAsGuidesCached()
         ]);
 
         const built: SearchHit[] = [];
+
+        for (const g of (asRes.items || []) as AsGuideItem[]) {
+          built.push({
+            kind: 'A/S대응',
+            date: '',
+            title: `[${g.resolve_mode}] ${g.title}`,
+            body: [
+              g.equipment_tags?.length ? `장비: ${g.equipment_tags.join(', ')}` : '',
+              g.symptom ? `증상: ${g.symptom}` : '',
+              g.resolution || ''
+            ].filter(Boolean).join('\n')
+          });
+        }
 
         for (const r of (recRes.data as any[]) || []) {
           built.push({
@@ -121,33 +136,40 @@ export function SearchModal({
     })();
   }, []);
 
-  const kw = keyword.trim().toLowerCase();
-  const normKw = normalizeEquipKey(keyword);
+  const kwTokens = keyword.trim().split(/\s+/).filter(Boolean);
 
   const filtered = allHits.filter((item) => {
     if (kindFilter !== '전체' && item.kind !== kindFilter) return false;
     if (fromDate && item.date && item.date < fromDate) return false;
     if (toDate && item.date && item.date > toDate) return false;
-    if (kw) {
+    if (kwTokens.length > 0) {
       const hay = `${item.title} ${item.body} ${item.date}`;
-      const plainMatch = hay.toLowerCase().includes(kw);
-      const normMatch = normKw.length >= 2 && normalizeEquipKey(hay).includes(normKw);
-      if (!plainMatch && !normMatch) return false;
-    } else if (kindFilter === '전체' && item.kind === '업체') {
-      // 검색어 비어있을 때는 최근 일정/업무기록/메모 위주로 표시
+      const lowerHay = hay.toLowerCase();
+      const normHay = normalizeEquipKey(hay);
+      const ok = kwTokens.every((tok) => {
+        if (lowerHay.includes(tok.toLowerCase())) return true;
+        const nt = normalizeEquipKey(tok);
+        return nt.length >= 2 && normHay.includes(nt);
+      });
+      if (!ok) return false;
+    } else if (kindFilter === '전체' && (item.kind === '업체' || item.kind === '장비')) {
       return false;
     }
     return true;
   });
 
-  filtered.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  filtered.sort((a, b) => {
+    if (a.kind === 'A/S대응' && b.kind !== 'A/S대응' && kwTokens.length > 0) return -1;
+    if (b.kind === 'A/S대응' && a.kind !== 'A/S대응' && kwTokens.length > 0) return 1;
+    return a.date < b.date ? 1 : a.date > b.date ? -1 : 0;
+  });
 
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(17,24,39,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 55, padding: 12 }}>
       <div className="card" style={{ width: '100%', maxWidth: 440, maxHeight: '90vh', display: 'flex', flexDirection: 'column', gap: 9 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <strong style={{ fontSize: 14, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            <Search size={15} /> 통합 검색 (업체 · 시리얼 · 장비 · 일정 · 메모)
+            <Search size={15} /> 통합 검색 (A/S대응 · 업체 · 장비 · 일정 · 메모)
           </strong>
           <button className="btn-ghost" onClick={onClose}><X size={16} /></button>
         </div>
@@ -156,12 +178,12 @@ export function SearchModal({
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
           autoFocus
-          placeholder="상호명, 시리얼번호(S/N), 장비명(k1000), 조치내역 검색..."
+          placeholder="증상·비번(1784)·상호명·장비(k1000)·시리얼 다중검색..."
           style={{ width: '100%', fontSize: 12, padding: '7px 10px' }}
         />
 
         <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-          {['전체', '업무기록', '일정', '업체', '장비', '메모'].map((k) => (
+          {['전체', 'A/S대응', '업무기록', '일정', '업체', '장비', '메모'].map((k) => (
             <button
               key={k}
               onClick={() => setKindFilter(k)}
@@ -190,9 +212,9 @@ export function SearchModal({
 
         <div style={{ overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6, flex: 1 }}>
           {filtered.slice(0, 80).map((h, i) => (
-            <div key={`${h.kind}-${h.date}-${i}`} style={{ padding: 8, borderRadius: 8, background: '#f9fafb', border: '1px solid #e5e7eb', display: 'flex', flexDirection: 'column', gap: 3 }}>
+            <div key={`${h.kind}-${h.date}-${i}`} style={{ padding: 8, borderRadius: 8, background: h.kind === 'A/S대응' ? '#fffbeb' : '#f9fafb', border: h.kind === 'A/S대응' ? '1px solid #fde68a' : '1px solid #e5e7eb', display: 'flex', flexDirection: 'column', gap: 3 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, gap: 6 }}>
-                <strong style={{ color: 'var(--accent)' }}>[{h.kind}] {h.title}</strong>
+                <strong style={{ color: h.kind === 'A/S대응' ? '#92400e' : 'var(--accent)' }}>[{h.kind}] {h.title}</strong>
                 {h.date && <span style={{ color: '#6b7280', flexShrink: 0 }}>{h.date}</span>}
               </div>
               {h.body && (
