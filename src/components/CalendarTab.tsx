@@ -57,10 +57,10 @@ type WorkRecord = {
   work_type?: WorkType;
   summary: string;
   photos?: PhotoItem[];
-  companies?: { name: string } | null;
+  companies?: { name: string; mobile?: string | null; tel?: string | null } | null;
 };
 
-type Company = { id: string; name: string; biz_no?: string };
+type Company = { id: string; name: string; biz_no?: string; mobile?: string | null; tel?: string | null };
 type CachedDailyWeather = { date: string; code: number; tMin: number; tMax: number; windMax: number; precipProb: number };
 
 type ParsedRouteStop = {
@@ -82,6 +82,56 @@ const ALERT_DAY_OPTIONS = [7, 3, 1];
 
 function fmt(y: number, m: number, d: number) {
   return `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+const PHONE_LINE_RE = /^(?:0\d{1,2}-\d{3,4}-\d{4}|0\d{8,10}|1[568]\d{2}-\d{4})$/;
+
+function getCompanyPrimaryPhone(c?: { mobile?: string | null; tel?: string | null } | null): string {
+  if (!c) return '';
+  return String(c.mobile || c.tel || '').trim();
+}
+
+function splitPhoneAndBody(rawSummary: string, fallbackPhone?: string): { phone: string; body: string } {
+  const lines = String(rawSummary || '').replace(/\r/g, '').split('\n');
+  const first = (lines[0] || '').trim();
+  if (first && PHONE_LINE_RE.test(first)) {
+    const rest = lines.slice(1).join('\n').replace(/^\n+/, '').trim();
+    return { phone: first, body: rest };
+  }
+  return { phone: String(fallbackPhone || '').trim(), body: String(rawSummary || '').trim() };
+}
+
+function formatWorkRecordForCopy(storeName: string, phone: string, body: string): string {
+  const headerLines = [storeName.trim(), phone.trim()].filter(Boolean);
+  const cleanBody = body.trim();
+  if (headerLines.length > 0 && cleanBody) {
+    return `${headerLines.join('\n')}\n\n${cleanBody}`;
+  }
+  return [...headerLines, cleanBody].filter(Boolean).join('\n');
+}
+
+async function copyTextSafe(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fallback
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 function todayStr() {
@@ -229,6 +279,9 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
   const [companySearch, setCompanySearch] = useState('');
   const [showCompanyPick, setShowCompanyPick] = useState(false);
   const [workSummary, setWorkSummary] = useState('');
+  const [workPhone, setWorkPhone] = useState('');
+  const [copiedRecId, setCopiedRecId] = useState<string | null>(null);
+  const [savedCopyToast, setSavedCopyToast] = useState(false);
   const [workPhotos, setWorkPhotos] = useState<PhotoItem[]>([]);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [showQuickCompany, setShowQuickCompany] = useState(false);
@@ -267,7 +320,7 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
   const loadCompanies = async () => {
     try {
       if (!navigator.onLine) throw new Error('offline');
-      const data = await fetchAllRows<Company>('companies', 'id, name, biz_no', 'name', true);
+      const data = await fetchAllRows<Company>('companies', 'id, name, biz_no, mobile, tel', 'name', true);
       saveReadCache('companies_lite', data);
       setCompanies(data);
     } catch {
@@ -311,7 +364,7 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
           .order('created_at'),
         supabase
           .from('visit_logs')
-          .select('id, visit_date, company_id, work_type, summary, photos, companies(name)')
+          .select('id, visit_date, company_id, work_type, summary, photos, companies(name, mobile, tel)')
           .gte('visit_date', start)
           .lte('visit_date', end)
           .order('created_at', { ascending: false })
@@ -591,8 +644,7 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
     await uploadWorkImageFiles(res.files, isEdit);
   };
 
-  const addWorkRecord = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const saveWorkRecordCore = async (alsoCopy: boolean) => {
     if (!workSummary.trim() && !companyId && workPhotos.length === 0) return;
     if (!companyId && parseSharedRouteText(workSummary)) {
       setRouteRawText(workSummary);
@@ -600,22 +652,62 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
       setRouteImportOpen(true);
       return;
     }
+    const matchedCo = companies.find((c) => c.id === companyId);
+    const storeName = matchedCo?.name || companySearch.trim();
+    const dbPhone = getCompanyPrimaryPhone(matchedCo);
+    const cleanPhone = workPhone.trim();
+    const rawBody = workSummary.trim();
+    const parsed = splitPhoneAndBody(rawBody, cleanPhone || dbPhone);
+    // Custom phone (not matching company DB phone) is preserved on line 1 of summary
+    const finalSummary =
+      cleanPhone && cleanPhone !== dbPhone && !PHONE_LINE_RE.test((rawBody.split('\n')[0] || '').trim())
+        ? (rawBody ? `${cleanPhone}\n${rawBody}` : cleanPhone)
+        : rawBody;
+
     await safeInsert(
       'visit_logs',
       {
         visit_date: selected,
         company_id: companyId || null,
         work_type: workType,
-        summary: workSummary.trim(),
+        summary: finalSummary,
         photos: workPhotos
       },
-      `업무기록(${selected}): ${workSummary.trim().slice(0, 20)}`
+      `업무기록(${selected}): ${(storeName || rawBody).slice(0, 20)}`
     );
+
+    if (alsoCopy) {
+      const copyText = formatWorkRecordForCopy(storeName, cleanPhone || parsed.phone || dbPhone, parsed.body);
+      if (copyText) {
+        await copyTextSafe(copyText);
+        setSavedCopyToast(true);
+        setTimeout(() => setSavedCopyToast(false), 1800);
+      }
+    }
+
     setWorkSummary('');
+    setWorkPhone('');
     setCompanyId('');
     setCompanySearch('');
     setWorkPhotos([]);
     loadMonth();
+  };
+
+  const addWorkRecord = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await saveWorkRecordCore(false);
+  };
+
+  const copyWorkRecord = async (rec: WorkRecord) => {
+    const storeName = rec.companies?.name || '';
+    const dbPhone = getCompanyPrimaryPhone(rec.companies);
+    const parsedTag = extractSummaryTag(rec.summary);
+    const baseText = parsedTag.tag ? parsedTag.rest : (rec.summary || '');
+    const { phone, body } = splitPhoneAndBody(baseText, dbPhone);
+    const text = formatWorkRecordForCopy(storeName, phone, body);
+    await copyTextSafe(text);
+    setCopiedRecId(rec.id);
+    setTimeout(() => setCopiedRecId((prev) => (prev === rec.id ? null : prev)), 1600);
   };
 
   const saveEditRecord = async (id: string) => {
@@ -1085,7 +1177,7 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                 {(companySearch || companyId) && (
                   <button
                     type="button"
-                    onClick={() => { setCompanyId(''); setCompanySearch(''); }}
+                    onClick={() => { setCompanyId(''); setCompanySearch(''); setWorkPhone(''); }}
                     style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)', color: '#9ca3af', padding: 2 }}
                   >
                     <X size={12} />
@@ -1101,12 +1193,13 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                           ev.preventDefault();
                           setCompanyId(c.id);
                           setCompanySearch(c.name);
+                          setWorkPhone(getCompanyPrimaryPhone(c));
                           setShowCompanyPick(false);
                         }}
                         style={{ width: '100%', textAlign: 'left', padding: '6px 9px', fontSize: 12, borderBottom: '1px solid #f3f4f6', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: companyId === c.id ? 'var(--accent-soft)' : '#fff' }}
                       >
                         <span style={{ fontWeight: 600 }}>{c.name}</span>
-                        {c.biz_no && <span style={{ fontSize: 10, color: '#9ca3af' }}>{c.biz_no}</span>}
+                        <span style={{ fontSize: 10, color: '#6b7280' }}>{getCompanyPrimaryPhone(c) || c.biz_no || ''}</span>
                       </button>
                     ))}
                   </div>
@@ -1123,6 +1216,31 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                 <button type="button" className="btn-primary" onClick={addQuickCompany}>등록</button>
               </div>
             )}
+
+            {(() => {
+              const selCo = companies.find((c) => c.id === companyId);
+              const altTel = selCo?.mobile && selCo?.tel && selCo.mobile !== selCo.tel ? [selCo.mobile, selCo.tel] : [];
+              return (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                  <input
+                    value={workPhone}
+                    onChange={(e) => setWorkPhone(e.target.value)}
+                    placeholder="연락처 (업체 선택 시 자동 입력 · 직접 수정 가능)"
+                    style={{ flex: 1, minWidth: 160, fontSize: 12, padding: '5px 8px', background: workPhone ? '#f0fdf4' : '#fff', borderColor: workPhone ? '#86efac' : undefined }}
+                  />
+                  {altTel.map((num) => (
+                    <button
+                      key={num}
+                      type="button"
+                      onClick={() => setWorkPhone(num)}
+                      style={{ fontSize: 10, padding: '3px 7px', borderRadius: 999, background: workPhone === num ? 'var(--accent)' : '#f3f4f6', color: workPhone === num ? '#fff' : '#374151', fontWeight: 700 }}
+                    >
+                      {num}
+                    </button>
+                  ))}
+                </div>
+              );
+            })()}
 
             <textarea
               rows={2}
@@ -1149,7 +1267,18 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                 </button>
               </div>
               <input ref={workFileRef} type="file" accept="image/*" multiple onChange={handleWorkPhotoPick} style={{ display: 'none' }} />
-              <button className="btn-primary" type="submit">업무기록 저장</button>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <button
+                  type="button"
+                  onClick={() => saveWorkRecordCore(true)}
+                  style={{ fontSize: 11.5, padding: '6px 9px', borderRadius: 8, background: '#fef08a', color: '#713f12', border: '1px solid #facc15', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                  title="저장하면서 카톡 양식(업체명/전화번호/내용)으로 바로 복사"
+                >
+                  {savedCopyToast ? <Check size={12} /> : <Copy size={12} />}
+                  {savedCopyToast ? '저장+복사됨' : '저장+복사'}
+                </button>
+                <button className="btn-primary" type="submit">저장</button>
+              </div>
             </div>
           </form>
         ) : (
@@ -1463,32 +1592,52 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                   ) : (
                     <>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
-                        <div style={{ fontSize: 12, lineHeight: 1.5, whiteSpace: 'pre-wrap' }}>
+                        <div style={{ fontSize: 12, lineHeight: 1.5, whiteSpace: 'pre-wrap', flex: 1, minWidth: 0 }}>
                           {(() => {
                             const wtStyle = getWorkTagStyle(rec.work_type || '방문');
                             const parsedRec = extractSummaryTag(rec.summary);
                             const tagStyle = parsedRec.tag ? getWorkTagStyle(parsedRec.tag) : null;
+                            const rawBody = parsedRec.tag ? parsedRec.rest : (rec.summary || '');
+                            const { phone, body } = splitPhoneAndBody(rawBody, getCompanyPrimaryPhone(rec.companies));
                             return (
                               <>
-                                <span style={{ fontSize: 10, fontWeight: 800, padding: '1px 6px', borderRadius: 6, marginRight: 4, background: wtStyle.bg, color: wtStyle.color, border: `1px solid ${wtStyle.border}` }}>
-                                  {rec.work_type || '방문'}
-                                </span>
-                                {parsedRec.tag && tagStyle && (
-                                  <span style={{ fontSize: 10, fontWeight: 800, padding: '1px 6px', borderRadius: 6, marginRight: 5, background: tagStyle.bg, color: tagStyle.color, border: `1px solid ${tagStyle.border}` }}>
-                                    {parsedRec.tag}
+                                <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4, marginBottom: 3 }}>
+                                  <span style={{ fontSize: 10, fontWeight: 800, padding: '1px 6px', borderRadius: 6, background: wtStyle.bg, color: wtStyle.color, border: `1px solid ${wtStyle.border}` }}>
+                                    {rec.work_type || '방문'}
                                   </span>
+                                  {parsedRec.tag && tagStyle && (
+                                    <span style={{ fontSize: 10, fontWeight: 800, padding: '1px 6px', borderRadius: 6, background: tagStyle.bg, color: tagStyle.color, border: `1px solid ${tagStyle.border}` }}>
+                                      {parsedRec.tag}
+                                    </span>
+                                  )}
+                                  {rec.companies?.name && (
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 700, color: 'var(--accent)', background: 'var(--accent-soft)', padding: '1px 6px', borderRadius: 6, fontSize: 11 }}>
+                                      <Building2 size={11} /> {rec.companies.name}
+                                    </span>
+                                  )}
+                                </div>
+                                {phone && (
+                                  <div style={{ marginBottom: 3 }}>
+                                    <a href={`tel:${phone.replace(/[^0-9+]/g, '')}`} style={{ fontSize: 11.5, fontWeight: 700, color: '#0369a1', textDecoration: 'none' }}>
+                                      📞 {phone}
+                                    </a>
+                                  </div>
                                 )}
-                                {rec.companies?.name && (
-                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 700, color: 'var(--accent)', background: 'var(--accent-soft)', padding: '1px 6px', borderRadius: 6, marginRight: 6, fontSize: 11 }}>
-                                    <Building2 size={11} /> {rec.companies.name}
-                                  </span>
-                                )}
-                                <span>{parsedRec.tag ? parsedRec.rest : (rec.summary || '(기록)')}</span>
+                                <div style={{ color: '#1f2937' }}>{body || '(기록)'}</div>
                               </>
                             );
                           })()}
                         </div>
                         <div style={{ display: 'flex', gap: 2, flexShrink: 0, alignItems: 'center' }}>
+                          <button
+                            type="button"
+                            title="업체명 / 전화번호 / 내용 양식으로 복사"
+                            onClick={() => copyWorkRecord(rec)}
+                            style={{ fontSize: 10, padding: '2px 6px', borderRadius: 999, background: copiedRecId === rec.id ? '#dcfce7' : '#eff6ff', color: copiedRecId === rec.id ? '#15803d' : '#1d4ed8', border: `1px solid ${copiedRecId === rec.id ? '#86efac' : '#bfdbfe'}`, fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 2 }}
+                          >
+                            {copiedRecId === rec.id ? <Check size={10} /> : <Copy size={10} />}
+                            {copiedRecId === rec.id ? '복사됨' : '복사'}
+                          </button>
                           {rec.companies?.name && (
                             <button
                               type="button"
