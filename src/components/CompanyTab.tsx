@@ -272,15 +272,11 @@ export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDay
         const rawHist = Array.isArray(m.history) ? m.history : Array.isArray(m.supportHistory) ? m.supportHistory : [];
         if (rawHist.length === 0) continue;
         const cleanedHist: Record<string, string>[] = [];
-        let stubCount = 0;
         for (const h of rawHist) {
           const sum = String(h.summary || '').trim();
           const ono = String(h.orderNo || '').trim();
           const isStub = !sum || (ono && sum === ono) || /^(REQ|WFF|IST|SOR)-[0-9]+$/i.test(sum);
-          if (isStub) {
-            if (stubCount >= 3) continue;
-            stubCount += 1;
-          }
+          if (isStub) continue; // 접수번호만 있는 빈 이력은 저장하지 않음
           const item: Record<string, string> = { date: String(h.date || '').trim() };
           if (ono) item.orderNo = ono;
           const tp = fmtType(h.type);
@@ -289,7 +285,7 @@ export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDay
           if (st) item.status = st;
           const ch = String(h.charger || '').trim();
           if (ch) item.charger = ch;
-          if (!isStub && sum) item.summary = sum;
+          item.summary = sum;
           cleanedHist.push(item);
         }
         if (cleanedHist.length === 0) continue;

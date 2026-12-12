@@ -171,7 +171,7 @@ export function AsGuideView({ guides, missingTable, search, onSearchChange, onRe
   const [collapsedOverride, setCollapsedOverride] = useState<Record<string, boolean>>({});
   const [guideLimit, setGuideLimit] = useState(12);
   const [historyLimit, setHistoryLimit] = useState(20);
-  const [onlyRichHistory, setOnlyRichHistory] = useState(false);
+  const [onlyRichHistory, setOnlyRichHistory] = useState(true);
   const [expandedCompanyHist, setExpandedCompanyHist] = useState<Record<string, boolean>>({});
   const [companies, setCompanies] = useState<CompanyHistoryLite[]>([]);
   const [loadingCompanies, setLoadingCompanies] = useState(false);
