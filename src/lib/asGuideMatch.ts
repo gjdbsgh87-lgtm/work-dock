@@ -35,7 +35,7 @@ export const AS_CATEGORIES = [
 
 export const AS_RESOLVE_MODES = ['전화/원격', '전화→방문', '현장방문', '참고/계정'] as const;
 
-export const AS_SOURCES = ['브이존', '현장메모', '카톡방', '직접등록'] as const;
+export const AS_SOURCES = ['브이존', '현장메모', '카톡방', 'AI분석', '직접등록'] as const;
 
 export async function fetchAsGuidesCached(): Promise<{ items: AsGuideItem[]; missingTable: boolean }> {
   try {

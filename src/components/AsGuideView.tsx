@@ -7,6 +7,7 @@ import {
   Pencil,
   Pin,
   Plus,
+  Sparkles,
   Trash2,
   Upload,
   Wrench,
@@ -15,6 +16,8 @@ import {
 import * as XLSX from 'xlsx';
 import { supabase } from '../lib/supabase';
 import { pushTrashItem } from '../lib/trashStack';
+import { getSavedGeminiKey } from '../lib/serialOcr';
+import { AiDiagnosisResult, diagnoseAsWithGemini } from '../lib/asAiDiagnose';
 import {
   AS_CATEGORIES,
   AS_RESOLVE_MODES,
@@ -75,6 +78,18 @@ export function AsGuideView({ guides, missingTable, search, onSearchChange, onRe
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // AI 대응 분석 상태
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiEquip, setAiEquip] = useState('');
+  const [aiSymptom, setAiSymptom] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState('');
+  const [aiResult, setAiResult] = useState<AiDiagnosisResult | null>(null);
+  const [aiSaved, setAiSaved] = useState(false);
+  const [aiScriptCopied, setAiScriptCopied] = useState(false);
+
+  const hasGeminiKey = Boolean(getSavedGeminiKey());
+
   const filtered = useMemo(() => {
     return guides.filter((g) => {
       if (catFilter !== 'ALL' && g.category !== catFilter) return false;
@@ -82,6 +97,78 @@ export function AsGuideView({ guides, missingTable, search, onSearchChange, onRe
       return matchesAsGuide(g, search);
     });
   }, [guides, catFilter, modeFilter, search]);
+
+  const toggleAiPanel = () => {
+    if (!aiOpen && search.trim() && !aiEquip.trim()) {
+      setAiEquip(search.trim());
+    }
+    setAiOpen((v) => !v);
+  };
+
+  const runAiDiagnose = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (aiLoading) return;
+    setAiError('');
+    setAiSaved(false);
+    setAiLoading(true);
+    try {
+      const res = await diagnoseAsWithGemini({
+        equipment: aiEquip,
+        symptom: aiSymptom,
+        guides
+      });
+      setAiResult(res);
+    } catch (err: any) {
+      setAiError(err?.message || 'AI 분석 중 오류가 발생했습니다.');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const saveAiResultToDb = async () => {
+    if (!aiResult) return;
+    const tags = aiEquip
+      .split(/[,/\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const resolutionParts = [
+      aiResult.summary ? `■ 원인 추정\n${aiResult.summary}` : '',
+      aiResult.steps.length > 0 ? `■ 점검/해결 순서\n${aiResult.steps.map((s, i) => `${i + 1}. ${s}`).join('\n')}` : '',
+      aiResult.customer_script ? `■ 점주 안내 멘트\n${aiResult.customer_script}` : '',
+      aiResult.visit_kit.length > 0 ? `■ 방문 지참 품목\n${aiResult.visit_kit.join(', ')}` : ''
+    ].filter(Boolean);
+
+    const { error } = await supabase.from('as_guides').insert({
+      category: aiResult.category,
+      equipment_tags: tags,
+      title: aiResult.title,
+      symptom: aiSymptom.trim(),
+      resolution: resolutionParts.join('\n\n'),
+      resolve_mode: aiResult.resolve_mode,
+      source: 'AI분석',
+      pinned: false,
+      links: [],
+      updated_at: new Date().toISOString()
+    });
+    if (error) {
+      alert(`DB 저장 실패: ${error.message}`);
+      return;
+    }
+    setAiSaved(true);
+    await onReload();
+  };
+
+  const copyAiScript = async () => {
+    if (!aiResult) return;
+    const text = aiResult.customer_script || aiResult.steps.join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setAiScriptCopied(true);
+      setTimeout(() => setAiScriptCopied(false), 1500);
+    } catch {
+      alert('복사 실패');
+    }
+  };
 
   const startCreate = () => {
     setEditingId(null);
@@ -345,17 +432,17 @@ export function AsGuideView({ guides, missingTable, search, onSearchChange, onRe
       {missingTable && (
         <div style={{ padding: 10, borderRadius: 8, background: '#fef2f2', border: '1px solid #fecaca', fontSize: 12, color: '#991b1b', lineHeight: 1.5 }}>
           ⚠️ Supabase에 <code>as_guides</code> 테이블이 아직 없습니다.<br />
-          Supabase SQL Editor에서 <strong>1) supabase_upgrade_v65_as_guides.sql</strong> → <strong>2) sidenote_v65_as_guides_seed.sql</strong> 순서로 실행해 주세요.
+          Supabase SQL Editor에서 <strong>sidenote_v65_as_guides_seed.sql</strong>을 실행해 주세요.
         </div>
       )}
 
-      {/* 빠른 검색바 + 추가/가져오기 */}
-      <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
-        <div style={{ position: 'relative', flex: 1 }}>
+      {/* 빠른 검색바 + AI 분석 + 추가/가져오기 */}
+      <div style={{ display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
+        <div style={{ position: 'relative', flex: '1 1 170px' }}>
           <input
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="장비·증상·비번 빠른검색 (예: 커넥트 무결성, 1784, 키인, 포스 느림)..."
+            placeholder="장비·증상·비번 빠른검색 (예: 커넥트 무결성, 1784)..."
             style={{ width: '100%', fontSize: 12, padding: '7px 26px 7px 10px' }}
           />
           {search && (
@@ -369,6 +456,26 @@ export function AsGuideView({ guides, missingTable, search, onSearchChange, onRe
             </button>
           )}
         </div>
+        <button
+          type="button"
+          onClick={toggleAiPanel}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 3,
+            whiteSpace: 'nowrap',
+            fontSize: 11,
+            fontWeight: 700,
+            padding: '6px 9px',
+            borderRadius: 8,
+            background: aiOpen ? '#4338ca' : '#eef2ff',
+            color: aiOpen ? '#fff' : '#3730a3',
+            border: '1px solid #c7d2fe'
+          }}
+          title="기존 OCR용 Gemini 키로 장비·증상 즉시 분석"
+        >
+          <Sparkles size={13} /> AI 분석
+        </button>
         <button className="btn-primary" onClick={startCreate} style={{ display: 'inline-flex', alignItems: 'center', gap: 3, whiteSpace: 'nowrap' }}>
           <Plus size={13} /> {createOpen ? '닫기' : '추가'}
         </button>
@@ -394,6 +501,159 @@ export function AsGuideView({ guides, missingTable, search, onSearchChange, onRe
           </button>
         )}
       </div>
+
+      {/* 🤖 AI 빠른 대응 분석 패널 (기존 OCR Gemini 키 재사용 + 사내 DB 우선 참조) */}
+      {aiOpen && (
+        <div
+          className="card"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 7,
+            background: '#f5f3ff',
+            border: '1.5px solid #c4b5fd'
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <strong style={{ fontSize: 12, color: '#4338ca', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <Sparkles size={14} /> AI 현장 대응 분석 (사내 DB 우선 참조)
+            </strong>
+            <span style={{ fontSize: 10, fontWeight: 700, color: hasGeminiKey ? '#15803d' : '#b91c1c' }}>
+              {hasGeminiKey ? '● OCR Gemini 키 연동됨' : '● 설정(⚙️)에서 Gemini 키 필요'}
+            </span>
+          </div>
+
+          <form onSubmit={runAiDiagnose} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <input
+              value={aiEquip}
+              onChange={(e) => setAiEquip(e.target.value)}
+              placeholder="장비명 / 프로그램 (예: 네이버 커넥트, K-1000, ZED-5, 오케이포스)"
+              style={{ fontSize: 12, background: '#fff' }}
+            />
+            <textarea
+              rows={2}
+              value={aiSymptom}
+              onChange={(e) => setAiSymptom(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                  runAiDiagnose();
+                }
+              }}
+              placeholder="증상 / 오류 문구 입력 (예: 카드 꽂으면 무결성 오류 뜨고 결제 안됨 · Ctrl+Enter로 바로 분석)"
+              style={{ fontSize: 12, background: '#fff' }}
+            />
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+              <span style={{ fontSize: 10, color: '#6b7280' }}>
+                🔒 계정·비번 카드는 AI로 전송되지 않습니다.
+              </span>
+              <button
+                type="submit"
+                disabled={aiLoading || (!aiEquip.trim() && !aiSymptom.trim())}
+                style={{
+                  fontSize: 12,
+                  fontWeight: 700,
+                  padding: '6px 12px',
+                  borderRadius: 8,
+                  background: '#4f46e5',
+                  color: '#fff',
+                  opacity: aiLoading ? 0.65 : 1
+                }}
+              >
+                {aiLoading ? '분석 중...' : '✨ 대응법 분석'}
+              </button>
+            </div>
+          </form>
+
+          {aiError && (
+            <div style={{ fontSize: 11, color: '#991b1b', background: '#fee2e2', padding: '6px 8px', borderRadius: 6 }}>
+              ⚠️ {aiError}
+            </div>
+          )}
+
+          {aiResult && (
+            <div style={{ background: '#fff', border: '1px solid #ddd6fe', borderRadius: 8, padding: 9, display: 'flex', flexDirection: 'column', gap: 7 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                  {(() => {
+                    const b = resolveModeStyle(aiResult.resolve_mode);
+                    return (
+                      <span style={{ fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 5, background: b.bg, color: b.color }}>
+                        {aiResult.resolve_mode}
+                      </span>
+                    );
+                  })()}
+                  <strong style={{ fontSize: 13, color: '#111827' }}>{aiResult.title}</strong>
+                </div>
+                <button
+                  type="button"
+                  onClick={saveAiResultToDb}
+                  disabled={aiSaved}
+                  style={{
+                    fontSize: 10,
+                    fontWeight: 700,
+                    padding: '3px 8px',
+                    borderRadius: 6,
+                    background: aiSaved ? '#dcfce7' : '#eef2ff',
+                    color: aiSaved ? '#166534' : '#3730a3',
+                    border: '1px solid #c7d2fe',
+                    whiteSpace: 'nowrap'
+                  }}
+                >
+                  {aiSaved ? '✓ DB 저장됨' : '+ A/S DB에 저장'}
+                </button>
+              </div>
+
+              {aiResult.summary && (
+                <div style={{ fontSize: 12, color: '#374151', lineHeight: 1.45 }}>
+                  <strong>원인 추정:</strong> {aiResult.summary}
+                </div>
+              )}
+
+              {aiResult.steps.length > 0 && (
+                <div style={{ fontSize: 12, color: '#1f2937', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 7, padding: '6px 8px', lineHeight: 1.55 }}>
+                  <div style={{ fontWeight: 700, fontSize: 11, color: '#92400e', marginBottom: 3 }}>🔧 1차 점검 / 해결 순서</div>
+                  {aiResult.steps.map((st, idx) => (
+                    <div key={idx}>{idx + 1}. {st}</div>
+                  ))}
+                </div>
+              )}
+
+              {aiResult.customer_script && (
+                <div style={{ fontSize: 11, color: '#1e3a8a', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 7, padding: '6px 8px', lineHeight: 1.5 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 3 }}>
+                    <strong style={{ fontSize: 11 }}>📞 점주 안내 멘트</strong>
+                    <button
+                      type="button"
+                      onClick={copyAiScript}
+                      style={{ fontSize: 10, fontWeight: 700, color: aiScriptCopied ? '#15803d' : '#1d4ed8', display: 'inline-flex', alignItems: 'center', gap: 2 }}
+                    >
+                      {aiScriptCopied ? <Check size={11} /> : <Copy size={11} />} {aiScriptCopied ? '복사됨' : '멘트 복사'}
+                    </button>
+                  </div>
+                  <div style={{ whiteSpace: 'pre-wrap' }}>{aiResult.customer_script}</div>
+                </div>
+              )}
+
+              {aiResult.visit_kit.length > 0 && (
+                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <span style={{ fontSize: 10, fontWeight: 700, color: '#991b1b' }}>🎒 방문 지참:</span>
+                  {aiResult.visit_kit.map((k, idx) => (
+                    <span key={idx} style={{ fontSize: 10, padding: '1px 6px', borderRadius: 5, background: '#fee2e2', color: '#991b1b', fontWeight: 600 }}>
+                      {k}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {aiResult.matched_db_titles.length > 0 && (
+                <div style={{ fontSize: 10, color: '#6b7280' }}>
+                  📚 참고한 사내 DB: {aiResult.matched_db_titles.join(' · ')}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 카테고리 필터 */}
       <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
@@ -594,7 +854,7 @@ export function AsGuideView({ guides, missingTable, search, onSearchChange, onRe
           <div style={{ textAlign: 'center', padding: 24, fontSize: 12, color: '#9ca3af' }}>
             {guides.length === 0
               ? '등록된 A/S 대응 카드가 없습니다. 시드 SQL을 실행하거나 [+ 추가] / [가져오기]를 이용해 주세요.'
-              : `'${search}' 검색 결과가 없습니다.`}
+              : `'${search}' 검색 결과가 없습니다. 상단 [✨ AI 분석]으로 바로 대응법을 확인해 보세요!`}
           </div>
         )}
       </div>

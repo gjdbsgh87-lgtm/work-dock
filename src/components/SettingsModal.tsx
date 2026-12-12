@@ -264,9 +264,9 @@ export function SettingsModal({
         </div>
 
         <div style={{ padding: 10, borderRadius: 10, background: '#eef2ff', border: '1px solid #c7d2fe', display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <strong style={{ fontSize: 12, color: '#3730a3' }}>🔍 AI 정밀 라벨 OCR (선택 · 무료 Gemini 키)</strong>
+          <strong style={{ fontSize: 12, color: '#3730a3' }}>🤖 AI 기능 (라벨 OCR · A/S 대응 분석 · 무료 Gemini 키)</strong>
           <div style={{ fontSize: 11, color: '#4338ca', lineHeight: 1.45 }}>
-            기본 로컬 OCR(바코드+영문/한글 멀티패스) 외에, 무료 Gemini API 키를 넣어두면 흐리거나 기울어진 스티커의 제품명·제품번호·시리얼을 AI가 정밀 인식합니다.
+            무료 Gemini API 키 1개로 흐린 라벨 정밀 OCR과 [장비 → A/S 대응 → AI 분석] 기능을 함께 사용할 수 있습니다.
           </div>
           <div style={{ display: 'flex', gap: 5 }}>
             <input

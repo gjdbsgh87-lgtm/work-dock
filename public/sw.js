@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sidenote-shell-v65';
+const CACHE_NAME = 'sidenote-shell-v66';
 const SHELL_URLS = ['/', '/index.html', '/map.html', '/manifest.json', '/icon-192.png', '/icon-512.png', '/favicon.png'];
 
 self.addEventListener('install', (event) => {
