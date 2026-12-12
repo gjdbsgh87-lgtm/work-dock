@@ -168,6 +168,7 @@ export function AsGuideView({ guides, missingTable, search, onSearchChange, onRe
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [collapsedOverride, setCollapsedOverride] = useState<Record<string, boolean>>({});
   const [guideLimit, setGuideLimit] = useState(12);
   const [historyLimit, setHistoryLimit] = useState(20);
   const [onlyRichHistory, setOnlyRichHistory] = useState(false);
@@ -222,10 +223,11 @@ export function AsGuideView({ guides, missingTable, search, onSearchChange, onRe
     };
   }, []);
 
-  // 검색어 변경 시 노출 개수 초기화
+  // 검색어 변경 시 노출 개수 및 접힘 오버라이드 초기화
   useEffect(() => {
-    setGuideLimit(search.trim() ? 10 : 20);
+    setGuideLimit(search.trim() ? 10 : 25);
     setHistoryLimit(20);
+    setCollapsedOverride({});
   }, [search, catFilter, modeFilter]);
 
   const filtered = useMemo(() => {
@@ -916,6 +918,39 @@ export function AsGuideView({ guides, missingTable, search, onSearchChange, onRe
 
       {viewMode === 'guides' ? (
         <>
+          {/* 자주 찾는 원탭 빠른 검색 */}
+          <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
+            {[
+              { label: '🔑 비번/계정', q: '비번' },
+              { label: '커넥트', q: '커넥트' },
+              { label: '토스프론트', q: '프론트' },
+              { label: '1901/단말기', q: '단말기' },
+              { label: '포스', q: '포스' },
+              { label: '프린터/영수증', q: '영수증' },
+              { label: '취소/CS', q: '취소' }
+            ].map((chip) => {
+              const active = search.trim() === chip.q;
+              return (
+                <button
+                  key={chip.q}
+                  type="button"
+                  onClick={() => onSearchChange(active ? '' : chip.q)}
+                  style={{
+                    fontSize: 10,
+                    padding: '2px 7px',
+                    borderRadius: 999,
+                    fontWeight: 700,
+                    border: active ? '1px solid var(--accent)' : '1px solid #e5e7eb',
+                    background: active ? 'var(--accent)' : '#fff',
+                    color: active ? '#fff' : '#374151'
+                  }}
+                >
+                  {chip.label}
+                </button>
+              );
+            })}
+          </div>
+
           {/* 카테고리 필터 */}
           <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
             {['ALL', ...AS_CATEGORIES].map((cat) => (
@@ -963,18 +998,30 @@ export function AsGuideView({ guides, missingTable, search, onSearchChange, onRe
 
           {createOpen && !editingId && renderFormCard(false)}
 
-          {/* 대응 카드 목록 */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-            {visibleGuides.map((g) => {
+          {/* 대응 카드 목록 (평소엔 컴팩트 아코디언 · 검색 시 상위 3건 자동 펼침) */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {visibleGuides.map((g, cardIdx) => {
               if (editingId === g.id) {
                 return <div key={g.id}>{renderFormCard(true)}</div>;
               }
               const badge = resolveModeStyle(g.resolve_mode);
-              const isExpanded = !!expandedIds[g.id];
-              const snippetInfo = search.trim() && !isExpanded
+              const isSearching = Boolean(search.trim());
+              const autoOpen = isSearching && cardIdx < 3 && !collapsedOverride[g.id];
+              const isOpen = !!expandedIds[g.id] || autoOpen;
+              const isFullText = !!expandedIds[g.id];
+              const snippetInfo = isSearching && !isFullText
                 ? buildMatchingSnippet(g.resolution || '', search, 5)
-                : { text: g.resolution || '', truncated: (g.resolution || '').length > 260 };
-              const isLong = snippetInfo.truncated || (g.resolution || '').length > 260;
+                : { text: g.resolution || '', truncated: false };
+
+              const toggleCardOpen = () => {
+                if (isOpen) {
+                  setExpandedIds((prev) => ({ ...prev, [g.id]: false }));
+                  setCollapsedOverride((prev) => ({ ...prev, [g.id]: true }));
+                } else {
+                  setExpandedIds((prev) => ({ ...prev, [g.id]: true }));
+                  setCollapsedOverride((prev) => ({ ...prev, [g.id]: false }));
+                }
+              };
 
               return (
                 <div
@@ -983,17 +1030,21 @@ export function AsGuideView({ guides, missingTable, search, onSearchChange, onRe
                   style={{
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: 5,
-                    borderLeft: g.pinned ? '3px solid var(--accent)' : undefined
+                    gap: isOpen ? 6 : 3,
+                    padding: isOpen ? '9px 10px' : '7px 10px',
+                    borderLeft: g.pinned ? '3px solid var(--accent)' : undefined,
+                    cursor: 'pointer'
                   }}
+                  onClick={toggleCardOpen}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0, flex: 1 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
                         {g.pinned && <span title="상단고정" style={{ fontSize: 11 }}>📌</span>}
-                        <strong style={{ fontSize: 13, color: '#111827' }}>
+                        <strong style={{ fontSize: 12.5, color: '#111827', lineHeight: 1.35 }}>
                           <HighlightText text={g.title} query={search} />
                         </strong>
+                        <span style={{ fontSize: 10, color: '#9ca3af', marginLeft: 2 }}>{isOpen ? '▲' : '▼'}</span>
                       </div>
                       <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
                         <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 5, background: badge.bg, color: badge.color }}>
@@ -1002,20 +1053,15 @@ export function AsGuideView({ guides, missingTable, search, onSearchChange, onRe
                         <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 5, background: '#eef2ff', color: '#4338ca' }}>
                           {g.category}
                         </span>
-                        {g.source && (
-                          <span style={{ fontSize: 10, padding: '1px 5px', borderRadius: 5, background: '#f3f4f6', color: '#6b7280' }}>
-                            {g.source}
-                          </span>
-                        )}
-                        {(g.equipment_tags || []).map((tag) => (
+                        {(g.equipment_tags || []).slice(0, isOpen ? 10 : 3).map((tag) => (
                           <button
                             key={tag}
                             type="button"
-                            onClick={() => onSearchChange(tag)}
+                            onClick={(e) => { e.stopPropagation(); onSearchChange(tag); }}
                             style={{
                               fontSize: 10,
                               fontWeight: 600,
-                              padding: '1px 6px',
+                              padding: '1px 5px',
                               borderRadius: 5,
                               background: '#f0fdf4',
                               color: '#15803d',
@@ -1028,7 +1074,7 @@ export function AsGuideView({ guides, missingTable, search, onSearchChange, onRe
                         ))}
                       </div>
                     </div>
-                    <div style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
+                    <div style={{ display: 'flex', gap: 2, flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
                       <button
                         className="btn-ghost"
                         title="대응 내용 복사 (문자/카톡 붙여넣기)"
@@ -1050,66 +1096,68 @@ export function AsGuideView({ guides, missingTable, search, onSearchChange, onRe
                     </div>
                   </div>
 
-                  {g.symptom && (
-                    <div style={{ fontSize: 11, color: '#6b7280', background: '#f9fafb', padding: '4px 7px', borderRadius: 6 }}>
-                      <strong>증상/키워드:</strong> <HighlightText text={g.symptom} query={search} />
-                    </div>
-                  )}
+                  {isOpen && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }} onClick={(e) => e.stopPropagation()}>
+                      {g.symptom && (
+                        <div style={{ fontSize: 11, color: '#6b7280', background: '#f9fafb', padding: '4px 7px', borderRadius: 6 }}>
+                          <strong>증상/키워드:</strong> <HighlightText text={g.symptom} query={search} />
+                        </div>
+                      )}
 
-                  {g.resolution && (
-                    <div
-                      style={{
-                        fontSize: 12,
-                        color: '#1f2937',
-                        whiteSpace: 'pre-wrap',
-                        lineHeight: 1.5,
-                        background: '#fffbeb',
-                        border: '1px solid #fde68a',
-                        padding: '6px 8px',
-                        borderRadius: 7,
-                        maxHeight: !search.trim() && isLong && !isExpanded ? 115 : undefined,
-                        overflow: !search.trim() && isLong && !isExpanded ? 'hidden' : undefined
-                      }}
-                    >
-                      <HighlightText text={isExpanded ? g.resolution : snippetInfo.text} query={search} />
-                    </div>
-                  )}
-
-                  {isLong && (
-                    <button
-                      type="button"
-                      onClick={() => setExpandedIds((prev) => ({ ...prev, [g.id]: !prev[g.id] }))}
-                      style={{ alignSelf: 'flex-start', fontSize: 11, color: 'var(--accent)', fontWeight: 700, padding: 0 }}
-                    >
-                      {isExpanded ? '접기 ▲' : '전체 보기 ▼'}
-                    </button>
-                  )}
-
-                  {g.links && g.links.length > 0 && (
-                    <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 2 }}>
-                      {g.links.map((lk, idx) => (
-                        <a
-                          key={idx}
-                          href={lk.url}
-                          target="_blank"
-                          rel="noreferrer"
+                      {g.resolution && (
+                        <div
                           style={{
-                            fontSize: 11,
-                            fontWeight: 600,
-                            padding: '3px 8px',
-                            borderRadius: 6,
-                            background: '#eff6ff',
-                            color: '#1d4ed8',
-                            border: '1px solid #bfdbfe',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 3,
-                            textDecoration: 'none'
+                            fontSize: 12,
+                            color: '#1f2937',
+                            whiteSpace: 'pre-wrap',
+                            lineHeight: 1.5,
+                            background: '#fffbeb',
+                            border: '1px solid #fde68a',
+                            padding: '6px 8px',
+                            borderRadius: 7
                           }}
                         >
-                          <ExternalLink size={11} /> {lk.label}
-                        </a>
-                      ))}
+                          <HighlightText text={isFullText ? g.resolution : snippetInfo.text} query={search} />
+                        </div>
+                      )}
+
+                      {snippetInfo.truncated && !isFullText && (
+                        <button
+                          type="button"
+                          onClick={() => setExpandedIds((prev) => ({ ...prev, [g.id]: true }))}
+                          style={{ alignSelf: 'flex-start', fontSize: 11, color: 'var(--accent)', fontWeight: 700, padding: 0 }}
+                        >
+                          본문 전체 보기 ▼
+                        </button>
+                      )}
+
+                      {g.links && g.links.length > 0 && (
+                        <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 2 }}>
+                          {g.links.map((lk, idx) => (
+                            <a
+                              key={idx}
+                              href={lk.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              style={{
+                                fontSize: 11,
+                                fontWeight: 600,
+                                padding: '3px 8px',
+                                borderRadius: 6,
+                                background: '#eff6ff',
+                                color: '#1d4ed8',
+                                border: '1px solid #bfdbfe',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 3,
+                                textDecoration: 'none'
+                              }}
+                            >
+                              <ExternalLink size={11} /> {lk.label}
+                            </a>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

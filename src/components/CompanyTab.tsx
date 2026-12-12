@@ -271,15 +271,28 @@ export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDay
       for (const m of arr) {
         const rawHist = Array.isArray(m.history) ? m.history : Array.isArray(m.supportHistory) ? m.supportHistory : [];
         if (rawHist.length === 0) continue;
-        const cleanedHist = rawHist.map((h: any) => ({
-          date: String(h.date || '').trim(),
-          orderNo: String(h.orderNo || '').trim(),
-          type: fmtType(h.type),
-          status: fmtStatus(h.status),
-          regUser: String(h.regUser || '').trim(),
-          charger: String(h.charger || '').trim(),
-          summary: String(h.summary || '').trim()
-        }));
+        const cleanedHist: Record<string, string>[] = [];
+        let stubCount = 0;
+        for (const h of rawHist) {
+          const sum = String(h.summary || '').trim();
+          const ono = String(h.orderNo || '').trim();
+          const isStub = !sum || (ono && sum === ono) || /^(REQ|WFF|IST|SOR)-[0-9]+$/i.test(sum);
+          if (isStub) {
+            if (stubCount >= 3) continue;
+            stubCount += 1;
+          }
+          const item: Record<string, string> = { date: String(h.date || '').trim() };
+          if (ono) item.orderNo = ono;
+          const tp = fmtType(h.type);
+          if (tp) item.type = tp;
+          const st = fmtStatus(h.status);
+          if (st) item.status = st;
+          const ch = String(h.charger || '').trim();
+          if (ch) item.charger = ch;
+          if (!isStub && sum) item.summary = sum;
+          cleanedHist.push(item);
+        }
+        if (cleanedHist.length === 0) continue;
 
         const b = String(m.bizNo || m.biz_no || '').replace(/[^0-9]/g, '');
         const v = String(m.bizId || m.vzon_id || '').trim();

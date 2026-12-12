@@ -1330,7 +1330,7 @@
         const imgTag = thumb
           ? `<img src="${escapeHtml(thumb)}" style="width:16px; height:16px; border-radius:50%; object-fit:cover;" />`
           : '📷';
-        return `<button type="button" onclick="event.stopPropagation(); window.openEquipModal('${encodeURIComponent(eq.id)}')" style="display:inline-flex; align-items:center; gap:4px; font-size:10px; padding:2px 6px; border-radius:999px; background:rgba(99,102,241,0.22); border:1px solid #818cf8; color:#e0e7ff; font-weight:700;">${imgTag} ${escapeHtml(eq.model_code)}</button>`;
+        return `<button type="button" onclick="event.stopPropagation(); window.openEquipModal('${encodeURIComponent(eq.id)}')" style="display:inline-flex; align-items:center; gap:4px; font-size:11px; padding:2px 8px 2px 4px; border-radius:999px; background:#eef2ff; border:1px solid #6366f1; color:#1e1b4b; font-weight:700; box-shadow:0 1px 2px rgba(15,23,42,0.08);">${imgTag} ${escapeHtml(eq.model_code)}</button>`;
       }).join('') + '</div>';
     }
 
