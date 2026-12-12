@@ -38,7 +38,7 @@ type Company = {
   lng?: number | null;
   is_precise?: boolean | null;
   installed_equipments?: { name: string; category?: string; qty?: number; old?: boolean; contract?: string }[];
-  support_history?: { date?: string; type?: string; status?: string; charger?: string; summary?: string }[];
+  support_history?: { date?: string; orderNo?: string; type?: string; status?: string; regUser?: string; charger?: string; summary?: string }[];
 };
 
 const EMPTY_FORM = {
@@ -141,7 +141,7 @@ function cleanStatus(raw: string): string {
   return '';
 }
 
-export function CompanyTab(_props: { onOpenDay?: (date: string) => void; staleDays?: number }) {
+export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDays?: number; focusCompany?: { id?: string; name?: string; bizNo?: string; ts: number } | null }) {
   const [companies, setCompanies] = useState<Company[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -160,6 +160,7 @@ export function CompanyTab(_props: { onOpenDay?: (date: string) => void; staleDa
   const excelInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const editFormRef = useRef<HTMLFormElement | null>(null);
+  const lastFocusTsRef = useRef<number>(0);
 
   const loadAll = async () => {
     try {
@@ -244,6 +245,76 @@ export function CompanyTab(_props: { onOpenDay?: (date: string) => void; staleDa
       if (b) byBiz.set(b, [...(byBiz.get(b) || []), c]);
       if (v) byVzon.set(v, [...(byVzon.get(v) || []), c]);
       if (n) byName.set(n, [...(byName.get(n) || []), c]);
+    }
+
+    const isSupportHistoryOnly =
+      parsed?.type === 'vzon_support_history_full' ||
+      parsed?.type === 'vzon_support_history' ||
+      arr.some((x) => Array.isArray(x.history));
+
+    if (isSupportHistoryOnly) {
+      const fmtType = (t: unknown) => {
+        const u = String(t || '').trim().toUpperCase();
+        if (u === 'REQUEST') return '요청';
+        if (u === 'WORKEFFORT') return '방문';
+        return String(t || '').trim();
+      };
+      const fmtStatus = (s: unknown) => {
+        const u = String(s || '').trim().toUpperCase();
+        if (u === 'COMPLETED' || u === 'WEFF_STATUS_COMPLETED') return '완료';
+        if (u === 'ASSIGNED') return '배정';
+        if (u === 'ACCEPTED') return '수임';
+        return String(s || '').trim();
+      };
+
+      const updates = new Map<string, Record<string, unknown>>();
+      for (const m of arr) {
+        const rawHist = Array.isArray(m.history) ? m.history : Array.isArray(m.supportHistory) ? m.supportHistory : [];
+        if (rawHist.length === 0) continue;
+        const cleanedHist = rawHist.map((h: any) => ({
+          date: String(h.date || '').trim(),
+          orderNo: String(h.orderNo || '').trim(),
+          type: fmtType(h.type),
+          status: fmtStatus(h.status),
+          regUser: String(h.regUser || '').trim(),
+          charger: String(h.charger || '').trim(),
+          summary: String(h.summary || '').trim()
+        }));
+
+        const b = String(m.bizNo || m.biz_no || '').replace(/[^0-9]/g, '');
+        const v = String(m.bizId || m.vzon_id || '').trim();
+        const n = String(m.name || '').trim().toLowerCase();
+        const targets =
+          (b && byBiz.get(b)) ||
+          (v && byVzon.get(v)) ||
+          (n && byName.get(n)) ||
+          [];
+        for (const t of targets) {
+          updates.set(t.id, { support_history: cleanedHist });
+        }
+      }
+
+      const list = Array.from(updates.entries());
+      if (list.length === 0) {
+        setUploadMsg('일치하는 가맹점을 찾지 못했습니다.');
+        return;
+      }
+      const BATCH = 25;
+      for (let i = 0; i < list.length; i += BATCH) {
+        setUploadMsg(`지원이력 동기화 중... (${Math.min(i + BATCH, list.length)}/${list.length})`);
+        const resList = await Promise.all(
+          list.slice(i, i + BATCH).map(([id, data]) => supabase.from('companies').update(data).eq('id', id))
+        );
+        const err = resList.find((r) => r.error)?.error;
+        if (err) {
+          setUploadMsg(`지원이력 저장 오류: ${err.message}`);
+          return;
+        }
+      }
+      setUploadMsg(`✅ V-ZON 지원이력 동기화 완료! ${list.length}곳 반영`);
+      await loadAll();
+      setTimeout(() => setUploadMsg(''), 6000);
+      return;
     }
 
     const isVzonFullSync = parsed?.type === 'vzon_full_sync' || arr.some((x) => Array.isArray(x.installedEquipments) || Array.isArray(x.supportHistory));
@@ -510,6 +581,33 @@ export function CompanyTab(_props: { onOpenDay?: (date: string) => void; staleDa
     }
   }, [editingId]);
 
+  // 지도핀 / AS대응에서 넘어온 업체 자동 검색 및 상세 열기
+  useEffect(() => {
+    const fc = props.focusCompany;
+    if (!fc || !fc.ts || fc.ts === lastFocusTsRef.current) return;
+    if (companies.length === 0) return;
+    lastFocusTsRef.current = fc.ts;
+
+    const cleanBiz = (fc.bizNo || '').replace(/[^0-9]/g, '');
+    const normName = (fc.name || '').trim().toLowerCase();
+    const matched =
+      (fc.id ? companies.find((c) => c.id === fc.id) : undefined) ||
+      (cleanBiz ? companies.find((c) => (c.biz_no || '').replace(/[^0-9]/g, '') === cleanBiz) : undefined) ||
+      (normName ? companies.find((c) => c.name.trim().toLowerCase() === normName) : undefined) ||
+      (normName ? companies.find((c) => c.name.trim().toLowerCase().includes(normName)) : undefined);
+
+    setVanFilter('ALL');
+    setHideClosed(false);
+    setVisibleLimit(60);
+    if (matched) {
+      setSearch(matched.name);
+      setSelectedId(matched.id);
+    } else if (fc.name) {
+      setSearch(fc.name);
+      setSelectedId(null);
+    }
+  }, [props.focusCompany, companies]);
+
   const startEdit = (c: Company) => {
     setFormOpen(false);
     setEditingId(c.id);
@@ -769,46 +867,50 @@ export function CompanyTab(_props: { onOpenDay?: (date: string) => void; staleDa
               </div>
               {c.address && <div style={{ fontSize: 11, color: '#4b5563', marginTop: 2 }}>{c.address}</div>}
 
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 6 }} onClick={(e) => e.stopPropagation()}>
-                {c.tel && (
-                  <a href={`tel:${cleanPhone(c.tel)}`} style={{ fontSize: 11, padding: '3px 7px', borderRadius: 999, background: 'var(--accent-soft)', color: 'var(--accent)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}>
-                    <Phone size={11} /> {c.tel}
-                  </a>
-                )}
-                {c.mobile && (
-                  <a href={`tel:${cleanPhone(c.mobile)}`} style={{ fontSize: 11, padding: '3px 7px', borderRadius: 999, background: 'var(--accent-soft)', color: 'var(--accent)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}>
-                    <Phone size={11} /> {c.mobile}
-                  </a>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setReportTarget({ id: c.id, name: c.name })}
-                  style={{ fontSize: 11, padding: '3px 7px', borderRadius: 999, background: '#fef08a', color: '#713f12', border: '1px solid #facc15', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 700 }}
-                >
-                  <ClipboardList size={11} /> 보고
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSmsTarget({ name: c.name, phone: primaryPhone })}
-                  style={{ fontSize: 11, padding: '3px 7px', borderRadius: 999, background: '#ecfdf5', color: '#047857', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}
-                >
-                  <MessageSquare size={11} /> 문자
-                </button>
-                {c.address && (
-                  <>
-                    <a href={`https://map.naver.com/v5/search/${encodedAddr}`} target="_blank" rel="noreferrer" style={{ fontSize: 11, padding: '3px 7px', borderRadius: 999, background: '#f0fdf4', color: '#15803d', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 6 }} onClick={(e) => e.stopPropagation()}>
+                {/* 1줄: 전화 · 문자 · 현장 */}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                  {c.tel && (
+                    <a href={`tel:${cleanPhone(c.tel)}`} style={{ fontSize: 11, padding: '3px 8px', borderRadius: 999, background: 'var(--accent-soft)', color: 'var(--accent)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}>
+                      <Phone size={11} /> {c.tel}
+                    </a>
+                  )}
+                  {c.mobile && (
+                    <a href={`tel:${cleanPhone(c.mobile)}`} style={{ fontSize: 11, padding: '3px 8px', borderRadius: 999, background: 'var(--accent-soft)', color: 'var(--accent)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}>
+                      <Phone size={11} /> {c.mobile}
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSmsTarget({ name: c.name, phone: primaryPhone })}
+                    style={{ fontSize: 11, padding: '3px 8px', borderRadius: 999, background: '#ecfdf5', color: '#047857', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}
+                  >
+                    <MessageSquare size={11} /> 문자
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReportTarget({ id: c.id, name: c.name })}
+                    style={{ fontSize: 11, padding: '3px 8px', borderRadius: 999, background: '#fef08a', color: '#713f12', border: '1px solid #facc15', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 700 }}
+                  >
+                    <ClipboardList size={11} /> 현장
+                  </button>
+                </div>
+                {/* 2줄: 네비 3개 */}
+                {(c.address || hasCoord) && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                    <a href={`https://map.naver.com/v5/search/${encodedAddr}`} target="_blank" rel="noreferrer" style={{ fontSize: 11, padding: '3px 8px', borderRadius: 999, background: '#f0fdf4', color: '#15803d', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}>
                       <Navigation size={10} /> 네이버
                     </a>
-                    <a href={`https://map.kakao.com/link/search/${encodedAddr}`} target="_blank" rel="noreferrer" style={{ fontSize: 11, padding: '3px 7px', borderRadius: 999, background: '#fefce8', color: '#a16207', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}>
-                      카카오
+                    <a href={`https://map.kakao.com/link/search/${encodedAddr}`} target="_blank" rel="noreferrer" style={{ fontSize: 11, padding: '3px 8px', borderRadius: 999, background: '#fefce8', color: '#a16207', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}>
+                      <Navigation size={10} /> 카카오
                     </a>
                     <a
                       href={hasCoord ? `tmap://route?goalname=${encodeURIComponent(c.name)}&goalx=${c.lng}&goaly=${c.lat}` : `tmap://search?name=${encodedAddr}`}
-                      style={{ fontSize: 11, padding: '3px 7px', borderRadius: 999, background: '#eef2ff', color: '#4338ca', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}
+                      style={{ fontSize: 11, padding: '3px 8px', borderRadius: 999, background: '#eef2ff', color: '#4338ca', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}
                     >
-                      티맵
+                      <Navigation size={10} /> 티맵
                     </a>
-                  </>
+                  </div>
                 )}
               </div>
 
@@ -842,17 +944,25 @@ export function CompanyTab(_props: { onOpenDay?: (date: string) => void; staleDa
                   {c.support_history && c.support_history.length > 0 && (
                     <div style={{ gridColumn: '1 / -1', marginTop: 4, paddingTop: 5, borderTop: '1px solid var(--accent-border)', maxHeight: 260, overflowY: 'auto' }}>
                       <strong style={{ display: 'block', marginBottom: 4 }}>🛠️ 지원 이력 ({c.support_history.length}건)</strong>
-                      {c.support_history.map((h, hi) => (
-                        <div key={hi} style={{ marginBottom: 6, padding: '5px 7px', borderRadius: 6, background: '#fff', border: '1px solid #e5e7eb', lineHeight: 1.45, color: '#374151' }}>
-                          <div style={{ fontSize: 10, marginBottom: 2 }}>
-                            <span style={{ fontWeight: 700, color: 'var(--accent)' }}>{h.date || ''}</span>
-                            {h.type ? ` [${h.type}]` : ''}
-                            {h.charger ? ` · ${h.charger}` : ''}
-                            {h.status ? ` (${h.status})` : ''}
+                      {c.support_history.map((h, hi) => {
+                        const rawSum = (h.summary || '').trim();
+                        const ono = (h.orderNo || '').trim();
+                        const isOrderOnly = !rawSum || (ono && rawSum === ono) || /^(REQ|WFF|IST|SOR)-[0-9]+$/i.test(rawSum);
+                        return (
+                          <div key={hi} style={{ marginBottom: 6, padding: '5px 7px', borderRadius: 6, background: isOrderOnly ? '#f9fafb' : '#fff', border: '1px solid #e5e7eb', lineHeight: 1.45, color: '#374151' }}>
+                            <div style={{ fontSize: 10, marginBottom: isOrderOnly ? 0 : 2 }}>
+                              <span style={{ fontWeight: 700, color: 'var(--accent)' }}>{h.date || ''}</span>
+                              {h.type ? ` [${h.type}]` : ''}
+                              {h.charger ? ` · ${h.charger}` : ''}
+                              {h.status ? ` (${h.status})` : ''}
+                              {ono ? ` · ${ono}` : ''}
+                            </div>
+                            {!isOrderOnly && (
+                              <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 11 }}>{rawSum}</div>
+                            )}
                           </div>
-                          <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 11 }}>{h.summary || '-'}</div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>

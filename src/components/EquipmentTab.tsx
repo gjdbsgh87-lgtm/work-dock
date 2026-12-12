@@ -21,7 +21,7 @@ const EMPTY_FORM = {
   photos: [] as PhotoItem[]
 };
 
-export function EquipmentTab() {
+export function EquipmentTab({ onOpenCompany }: { onOpenCompany?: (target: { id?: string; name?: string; bizNo?: string }) => void }) {
   const [subTab, setSubTab] = useState<'catalog' | 'as'>('catalog');
   const [items, setItems] = useState<EquipmentItem[]>([]);
   const [asGuides, setAsGuides] = useState<AsGuideItem[]>([]);
@@ -339,6 +339,7 @@ export function EquipmentTab() {
           search={asSearch}
           onSearchChange={setAsSearch}
           onReload={loadAsGuides}
+          onOpenCompany={onOpenCompany}
         />
       ) : (
         <>

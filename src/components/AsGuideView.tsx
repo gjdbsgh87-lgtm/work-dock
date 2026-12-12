@@ -1,5 +1,6 @@
-import { useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Building2,
   Check,
   Copy,
   Download,
@@ -15,6 +16,8 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { supabase } from '../lib/supabase';
+import { fetchAllRows } from '../lib/fetchAll';
+import { loadReadCache, saveReadCache } from '../lib/offlineQueue';
 import { pushTrashItem } from '../lib/trashStack';
 import { getSavedGeminiKey } from '../lib/serialOcr';
 import { AiDiagnosisResult, diagnoseAsWithGemini } from '../lib/asAiDiagnose';
@@ -24,9 +27,33 @@ import {
   AS_SOURCES,
   AsGuideItem,
   AsGuideLink,
+  buildMatchingSnippet,
+  extractQueryTokens,
   matchesAsGuide,
-  resolveModeStyle
+  resolveModeStyle,
+  scoreAsGuide
 } from '../lib/asGuideMatch';
+
+type SupportHistoryEntry = {
+  date?: string;
+  orderNo?: string;
+  type?: string;
+  status?: string;
+  regUser?: string;
+  charger?: string;
+  summary?: string;
+};
+
+type CompanyHistoryLite = {
+  id: string;
+  name: string;
+  biz_no?: string;
+  van?: string;
+  tel?: string;
+  mobile?: string;
+  address?: string;
+  support_history?: SupportHistoryEntry[];
+};
 
 type Props = {
   guides: AsGuideItem[];
@@ -34,6 +61,7 @@ type Props = {
   search: string;
   onSearchChange: (v: string) => void;
   onReload: () => Promise<void>;
+  onOpenCompany?: (target: { id?: string; name?: string; bizNo?: string }) => void;
 };
 
 const EMPTY_FORM = {
@@ -47,6 +75,69 @@ const EMPTY_FORM = {
   pinned: false,
   linksText: ''
 };
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function HighlightText({ text, query }: { text: string; query: string }) {
+  const raw = String(text || '');
+  const tokens = extractQueryTokens(query);
+  if (!raw || tokens.length === 0) return <>{raw}</>;
+
+  const unique = Array.from(new Set(tokens.map((t) => t.trim()).filter(Boolean)))
+    .sort((a, b) => b.length - a.length);
+  if (unique.length === 0) return <>{raw}</>;
+
+  const re = new RegExp(`(${unique.map(escapeRegExp).join('|')})`, 'gi');
+  const parts = raw.split(re);
+
+  return (
+    <>
+      {parts.map((part, idx) => {
+        const isHit = unique.some((t) => part.toLowerCase() === t.toLowerCase());
+        if (!isHit) return <Fragment key={idx}>{part}</Fragment>;
+        return (
+          <mark
+            key={idx}
+            style={{
+              background: '#fef08a',
+              color: '#854d0e',
+              padding: '0 2px',
+              borderRadius: 3,
+              fontWeight: 700
+            }}
+          >
+            {part}
+          </mark>
+        );
+      })}
+    </>
+  );
+}
+
+function isOrderOnlySummary(h: SupportHistoryEntry): boolean {
+  const s = String(h.summary || '').trim();
+  const ono = String(h.orderNo || '').trim();
+  if (!s) return true;
+  if (ono && s === ono) return true;
+  return /^(REQ|WFF|IST|SOR)-[0-9]+$/i.test(s);
+}
+
+function formatHistoryType(type?: string): string {
+  const t = String(type || '').trim().toUpperCase();
+  if (t === 'REQUEST') return '요청';
+  if (t === 'WORKEFFORT') return '방문';
+  return type || '';
+}
+
+function formatHistoryStatus(status?: string): string {
+  const s = String(status || '').trim().toUpperCase();
+  if (s === 'COMPLETED' || s === 'WEFF_STATUS_COMPLETED') return '완료';
+  if (s === 'ASSIGNED') return '배정';
+  if (s === 'ACCEPTED') return '수임';
+  return status || '';
+}
 
 function parseLinksText(raw: string): AsGuideLink[] {
   return String(raw || '')
@@ -67,7 +158,8 @@ function formatLinksText(links: AsGuideLink[] | undefined): string {
   return (links || []).map((l) => `${l.label} | ${l.url}`).join('\n');
 }
 
-export function AsGuideView({ guides, missingTable, search, onSearchChange, onReload }: Props) {
+export function AsGuideView({ guides, missingTable, search, onSearchChange, onReload, onOpenCompany }: Props) {
+  const [viewMode, setViewMode] = useState<'guides' | 'history'>('guides');
   const [catFilter, setCatFilter] = useState('ALL');
   const [modeFilter, setModeFilter] = useState('ALL');
   const [createOpen, setCreateOpen] = useState(false);
@@ -76,6 +168,12 @@ export function AsGuideView({ guides, missingTable, search, onSearchChange, onRe
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [guideLimit, setGuideLimit] = useState(12);
+  const [historyLimit, setHistoryLimit] = useState(20);
+  const [onlyRichHistory, setOnlyRichHistory] = useState(false);
+  const [expandedCompanyHist, setExpandedCompanyHist] = useState<Record<string, boolean>>({});
+  const [companies, setCompanies] = useState<CompanyHistoryLite[]>([]);
+  const [loadingCompanies, setLoadingCompanies] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // AI 대응 분석 상태
@@ -90,13 +188,104 @@ export function AsGuideView({ guides, missingTable, search, onSearchChange, onRe
 
   const hasGeminiKey = Boolean(getSavedGeminiKey());
 
+  // 업체 지원이력 로드 (캐시 우선 + 최신 동기화)
+  useEffect(() => {
+    let active = true;
+    const loadCompanies = async () => {
+      const cachedFull = await loadReadCache<CompanyHistoryLite[]>('companies_full', []);
+      const cached = cachedFull.length > 0 ? cachedFull : await loadReadCache<CompanyHistoryLite[]>('companies_history_lite', []);
+      if (active && cached.length > 0) {
+        setCompanies(cached);
+      }
+      if (!navigator.onLine) return;
+      setLoadingCompanies(true);
+      try {
+        const fresh = await fetchAllRows<CompanyHistoryLite>(
+          'companies',
+          'id, name, biz_no, van, tel, mobile, address, support_history',
+          'name',
+          true
+        );
+        if (active) {
+          setCompanies(fresh);
+          saveReadCache('companies_history_lite', fresh);
+        }
+      } catch {
+        // 캐시 유지
+      } finally {
+        if (active) setLoadingCompanies(false);
+      }
+    };
+    loadCompanies();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // 검색어 변경 시 노출 개수 초기화
+  useEffect(() => {
+    setGuideLimit(search.trim() ? 10 : 20);
+    setHistoryLimit(20);
+  }, [search, catFilter, modeFilter]);
+
   const filtered = useMemo(() => {
-    return guides.filter((g) => {
+    const matched = guides.filter((g) => {
       if (catFilter !== 'ALL' && g.category !== catFilter) return false;
       if (modeFilter !== 'ALL' && g.resolve_mode !== modeFilter) return false;
       return matchesAsGuide(g, search);
     });
+    if (!search.trim()) return matched;
+    return [...matched].sort((a, b) => scoreAsGuide(b, search) - scoreAsGuide(a, search));
   }, [guides, catFilter, modeFilter, search]);
+
+  const companiesWithHistory = useMemo(() => {
+    return companies.filter((c) => Array.isArray(c.support_history) && c.support_history.length > 0);
+  }, [companies]);
+
+  const matchedCompanyHistories = useMemo(() => {
+    const tokens = extractQueryTokens(search);
+    const out: {
+      company: CompanyHistoryLite;
+      events: SupportHistoryEntry[];
+      totalEvents: number;
+      richCount: number;
+      score: number;
+    }[] = [];
+
+    for (const c of companiesWithHistory) {
+      const allHist = c.support_history || [];
+      const richCount = allHist.filter((h) => !isOrderOnlySummary(h)).length;
+      const baseEvents = onlyRichHistory ? allHist.filter((h) => !isOrderOnlySummary(h)) : allHist;
+      if (baseEvents.length === 0) continue;
+
+      if (tokens.length === 0) {
+        out.push({ company: c, events: baseEvents, totalEvents: allHist.length, richCount, score: richCount * 2 + allHist.length });
+        continue;
+      }
+
+      const nameLower = (c.name || '').toLowerCase();
+      const bizClean = (c.biz_no || '').replace(/[^0-9]/g, '');
+      const metaHay = `${nameLower} ${bizClean} ${(c.van || '').toLowerCase()} ${(c.address || '').toLowerCase()} ${(c.tel || '')} ${(c.mobile || '')}`;
+
+      const nameHitAll = tokens.every((t) => metaHay.includes(t.toLowerCase()));
+      const matchingEvents = baseEvents.filter((h) => {
+        const hay = `${h.date || ''} ${h.orderNo || ''} ${formatHistoryType(h.type)} ${formatHistoryStatus(h.status)} ${h.charger || ''} ${h.regUser || ''} ${h.summary || ''}`.toLowerCase();
+        return tokens.every((t) => hay.includes(t.toLowerCase()) || metaHay.includes(t.toLowerCase()));
+      });
+
+      if (nameHitAll) {
+        // 업체명으로 검색된 경우 해당 업체의 전체 이력을 보여주되, 이력 자체 매칭이 있으면 상단 가점
+        const fullQ = tokens.join(' ').toLowerCase();
+        const score = (nameLower === fullQ ? 300 : nameLower.includes(fullQ) ? 200 : 120) + richCount * 2;
+        out.push({ company: c, events: baseEvents, totalEvents: allHist.length, richCount, score });
+      } else if (matchingEvents.length > 0) {
+        const score = 40 + matchingEvents.length * 10;
+        out.push({ company: c, events: matchingEvents, totalEvents: allHist.length, richCount, score });
+      }
+    }
+
+    return out.sort((a, b) => b.score - a.score);
+  }, [companiesWithHistory, search, onlyRichHistory]);
 
   const toggleAiPanel = () => {
     if (!aiOpen && search.trim() && !aiEquip.trim()) {
@@ -171,6 +360,7 @@ export function AsGuideView({ guides, missingTable, search, onSearchChange, onRe
   };
 
   const startCreate = () => {
+    setViewMode('guides');
     setEditingId(null);
     setForm(EMPTY_FORM);
     setCreateOpen((v) => !v);
@@ -419,6 +609,9 @@ export function AsGuideView({ guides, missingTable, search, onSearchChange, onRe
     </form>
   );
 
+  const visibleGuides = filtered.slice(0, guideLimit);
+  const visibleCompanies = matchedCompanyHistories.slice(0, historyLimit);
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       <input
@@ -442,7 +635,7 @@ export function AsGuideView({ guides, missingTable, search, onSearchChange, onRe
           <input
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="장비·증상·비번 빠른검색 (예: 커넥트 무결성, 1784)..."
+            placeholder="장비·증상·비번 또는 업체명 검색 (예: 커넥트, 단골정육점)..."
             style={{ width: '100%', fontSize: 12, padding: '7px 26px 7px 10px' }}
           />
           {search && (
@@ -501,6 +694,72 @@ export function AsGuideView({ guides, missingTable, search, onSearchChange, onRe
           </button>
         )}
       </div>
+
+      {/* 대응 가이드 / 업체 지원이력 전환 탭 */}
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4, background: '#f3f4f6', padding: 3, borderRadius: 9 }}>
+        <button
+          type="button"
+          onClick={() => setViewMode('guides')}
+          style={{
+            padding: '5px 8px',
+            borderRadius: 7,
+            fontSize: 11,
+            fontWeight: 700,
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 4,
+            background: viewMode === 'guides' ? '#fff' : 'transparent',
+            color: viewMode === 'guides' ? 'var(--accent)' : '#4b5563',
+            boxShadow: viewMode === 'guides' ? '0 1px 2px rgba(0,0,0,0.08)' : 'none'
+          }}
+        >
+          <Wrench size={12} /> 대응 가이드 ({filtered.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setViewMode('history')}
+          style={{
+            padding: '5px 8px',
+            borderRadius: 7,
+            fontSize: 11,
+            fontWeight: 700,
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 4,
+            background: viewMode === 'history' ? '#fff' : 'transparent',
+            color: viewMode === 'history' ? 'var(--accent)' : '#4b5563',
+            boxShadow: viewMode === 'history' ? '0 1px 2px rgba(0,0,0,0.08)' : 'none'
+          }}
+        >
+          <Building2 size={12} /> 업체 지원이력 ({matchedCompanyHistories.length})
+        </button>
+      </div>
+
+      {/* 검색 중 타 탭 결과 바로가기 배너 */}
+      {search.trim() && viewMode === 'guides' && matchedCompanyHistories.length > 0 && (
+        <button
+          type="button"
+          onClick={() => setViewMode('history')}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '6px 10px',
+            borderRadius: 8,
+            background: '#eff6ff',
+            border: '1px solid #bfdbfe',
+            color: '#1d4ed8',
+            fontSize: 11,
+            fontWeight: 700,
+            textAlign: 'left'
+          }}
+        >
+          <span>🏢 &apos;{search.trim()}&apos; 일치 업체 지원이력 {matchedCompanyHistories.length}곳 발견</span>
+          <span>이력 보기 →</span>
+        </button>
+      )}
 
       {/* 🤖 AI 빠른 대응 분석 패널 (기존 OCR Gemini 키 재사용 + 사내 DB 우선 참조) */}
       {aiOpen && (
@@ -655,209 +914,393 @@ export function AsGuideView({ guides, missingTable, search, onSearchChange, onRe
         </div>
       )}
 
-      {/* 카테고리 필터 */}
-      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-        {['ALL', ...AS_CATEGORIES].map((cat) => (
-          <button
-            key={cat}
-            onClick={() => setCatFilter(cat)}
-            style={{
-              fontSize: 11,
-              padding: '3px 8px',
-              borderRadius: 999,
-              fontWeight: 700,
-              background: catFilter === cat ? 'var(--accent)' : '#f3f4f6',
-              color: catFilter === cat ? '#fff' : '#374151'
-            }}
-          >
-            {cat === 'ALL' ? `전체 (${guides.length})` : cat}
-          </button>
-        ))}
-      </div>
+      {viewMode === 'guides' ? (
+        <>
+          {/* 카테고리 필터 */}
+          <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+            {['ALL', ...AS_CATEGORIES].map((cat) => (
+              <button
+                key={cat}
+                onClick={() => setCatFilter(cat)}
+                style={{
+                  fontSize: 11,
+                  padding: '3px 8px',
+                  borderRadius: 999,
+                  fontWeight: 700,
+                  background: catFilter === cat ? 'var(--accent)' : '#f3f4f6',
+                  color: catFilter === cat ? '#fff' : '#374151'
+                }}
+              >
+                {cat === 'ALL' ? `전체 (${guides.length})` : cat}
+              </button>
+            ))}
+          </div>
 
-      {/* 처리구분 필터 */}
-      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
-        <span style={{ fontSize: 10, color: '#6b7280', fontWeight: 700 }}>구분:</span>
-        {['ALL', ...AS_RESOLVE_MODES].map((m) => (
-          <button
-            key={m}
-            onClick={() => setModeFilter(m)}
-            style={{
-              fontSize: 10,
-              padding: '2px 7px',
-              borderRadius: 6,
-              fontWeight: 700,
-              border: modeFilter === m ? '1px solid var(--accent)' : '1px solid #e5e7eb',
-              background: modeFilter === m ? 'var(--accent-soft)' : '#fff',
-              color: modeFilter === m ? 'var(--accent)' : '#4b5563'
-            }}
-          >
-            {m === 'ALL' ? '전체' : m}
-          </button>
-        ))}
-        <span style={{ marginLeft: 'auto', fontSize: 11, color: '#6b7280', fontWeight: 600 }}>
-          {filtered.length}건
-        </span>
-      </div>
+          {/* 처리구분 필터 */}
+          <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
+            <span style={{ fontSize: 10, color: '#6b7280', fontWeight: 700 }}>구분:</span>
+            {['ALL', ...AS_RESOLVE_MODES].map((m) => (
+              <button
+                key={m}
+                onClick={() => setModeFilter(m)}
+                style={{
+                  fontSize: 10,
+                  padding: '2px 7px',
+                  borderRadius: 6,
+                  fontWeight: 700,
+                  border: modeFilter === m ? '1px solid var(--accent)' : '1px solid #e5e7eb',
+                  background: modeFilter === m ? 'var(--accent-soft)' : '#fff',
+                  color: modeFilter === m ? 'var(--accent)' : '#4b5563'
+                }}
+              >
+                {m === 'ALL' ? '전체' : m}
+              </button>
+            ))}
+            <span style={{ marginLeft: 'auto', fontSize: 11, color: '#6b7280', fontWeight: 600 }}>
+              {search.trim() ? `관련도순 ${filtered.length}건` : `${filtered.length}건`}
+            </span>
+          </div>
 
-      {createOpen && !editingId && renderFormCard(false)}
+          {createOpen && !editingId && renderFormCard(false)}
 
-      {/* 대응 카드 목록 */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-        {filtered.map((g) => {
-          if (editingId === g.id) {
-            return <div key={g.id}>{renderFormCard(true)}</div>;
-          }
-          const badge = resolveModeStyle(g.resolve_mode);
-          const isLong = (g.resolution || '').length > 260;
-          const isExpanded = !!expandedIds[g.id];
+          {/* 대응 카드 목록 */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+            {visibleGuides.map((g) => {
+              if (editingId === g.id) {
+                return <div key={g.id}>{renderFormCard(true)}</div>;
+              }
+              const badge = resolveModeStyle(g.resolve_mode);
+              const isExpanded = !!expandedIds[g.id];
+              const snippetInfo = search.trim() && !isExpanded
+                ? buildMatchingSnippet(g.resolution || '', search, 5)
+                : { text: g.resolution || '', truncated: (g.resolution || '').length > 260 };
+              const isLong = snippetInfo.truncated || (g.resolution || '').length > 260;
 
-          return (
-            <div
-              key={g.id}
-              className="card"
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 5,
-                borderLeft: g.pinned ? '3px solid var(--accent)' : undefined
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0, flex: 1 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-                    {g.pinned && <span title="상단고정" style={{ fontSize: 11 }}>📌</span>}
-                    <strong style={{ fontSize: 13, color: '#111827' }}>{g.title}</strong>
-                  </div>
-                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
-                    <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 5, background: badge.bg, color: badge.color }}>
-                      {g.resolve_mode}
-                    </span>
-                    <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 5, background: '#eef2ff', color: '#4338ca' }}>
-                      {g.category}
-                    </span>
-                    {g.source && (
-                      <span style={{ fontSize: 10, padding: '1px 5px', borderRadius: 5, background: '#f3f4f6', color: '#6b7280' }}>
-                        {g.source}
-                      </span>
-                    )}
-                    {(g.equipment_tags || []).map((tag) => (
-                      <button
-                        key={tag}
-                        type="button"
-                        onClick={() => onSearchChange(tag)}
-                        style={{
-                          fontSize: 10,
-                          fontWeight: 600,
-                          padding: '1px 6px',
-                          borderRadius: 5,
-                          background: '#f0fdf4',
-                          color: '#15803d',
-                          border: '1px solid #bbf7d0'
-                        }}
-                        title={`'${tag}' 장비로 필터`}
-                      >
-                        #{tag}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
-                  <button
-                    className="btn-ghost"
-                    title="대응 내용 복사 (문자/카톡 붙여넣기)"
-                    onClick={() => copyResolution(g)}
-                    style={{ color: copiedId === g.id ? '#16a34a' : undefined }}
-                  >
-                    {copiedId === g.id ? <Check size={13} /> : <Copy size={13} />}
-                  </button>
-                  <button
-                    className="btn-ghost"
-                    title={g.pinned ? '고정 해제' : '상단 고정'}
-                    onClick={() => togglePin(g)}
-                    style={{ color: g.pinned ? 'var(--accent)' : undefined }}
-                  >
-                    <Pin size={13} />
-                  </button>
-                  <button className="btn-ghost" title="수정" onClick={() => startEdit(g)}><Pencil size={13} /></button>
-                  <button className="btn-ghost" title="삭제" onClick={() => removeGuide(g)}><Trash2 size={13} /></button>
-                </div>
-              </div>
-
-              {g.symptom && (
-                <div style={{ fontSize: 11, color: '#6b7280', background: '#f9fafb', padding: '4px 7px', borderRadius: 6 }}>
-                  <strong>증상/키워드:</strong> {g.symptom}
-                </div>
-              )}
-
-              {g.resolution && (
+              return (
                 <div
+                  key={g.id}
+                  className="card"
                   style={{
-                    fontSize: 12,
-                    color: '#1f2937',
-                    whiteSpace: 'pre-wrap',
-                    lineHeight: 1.5,
-                    background: '#fffbeb',
-                    border: '1px solid #fde68a',
-                    padding: '6px 8px',
-                    borderRadius: 7,
-                    maxHeight: isLong && !isExpanded ? 115 : undefined,
-                    overflow: isLong && !isExpanded ? 'hidden' : undefined
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 5,
+                    borderLeft: g.pinned ? '3px solid var(--accent)' : undefined
                   }}
                 >
-                  {g.resolution}
-                </div>
-              )}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0, flex: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                        {g.pinned && <span title="상단고정" style={{ fontSize: 11 }}>📌</span>}
+                        <strong style={{ fontSize: 13, color: '#111827' }}>
+                          <HighlightText text={g.title} query={search} />
+                        </strong>
+                      </div>
+                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
+                        <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 5, background: badge.bg, color: badge.color }}>
+                          {g.resolve_mode}
+                        </span>
+                        <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 6px', borderRadius: 5, background: '#eef2ff', color: '#4338ca' }}>
+                          {g.category}
+                        </span>
+                        {g.source && (
+                          <span style={{ fontSize: 10, padding: '1px 5px', borderRadius: 5, background: '#f3f4f6', color: '#6b7280' }}>
+                            {g.source}
+                          </span>
+                        )}
+                        {(g.equipment_tags || []).map((tag) => (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() => onSearchChange(tag)}
+                            style={{
+                              fontSize: 10,
+                              fontWeight: 600,
+                              padding: '1px 6px',
+                              borderRadius: 5,
+                              background: '#f0fdf4',
+                              color: '#15803d',
+                              border: '1px solid #bbf7d0'
+                            }}
+                            title={`'${tag}' 장비로 필터`}
+                          >
+                            #<HighlightText text={tag} query={search} />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
+                      <button
+                        className="btn-ghost"
+                        title="대응 내용 복사 (문자/카톡 붙여넣기)"
+                        onClick={() => copyResolution(g)}
+                        style={{ color: copiedId === g.id ? '#16a34a' : undefined }}
+                      >
+                        {copiedId === g.id ? <Check size={13} /> : <Copy size={13} />}
+                      </button>
+                      <button
+                        className="btn-ghost"
+                        title={g.pinned ? '고정 해제' : '상단 고정'}
+                        onClick={() => togglePin(g)}
+                        style={{ color: g.pinned ? 'var(--accent)' : undefined }}
+                      >
+                        <Pin size={13} />
+                      </button>
+                      <button className="btn-ghost" title="수정" onClick={() => startEdit(g)}><Pencil size={13} /></button>
+                      <button className="btn-ghost" title="삭제" onClick={() => removeGuide(g)}><Trash2 size={13} /></button>
+                    </div>
+                  </div>
 
-              {isLong && (
-                <button
-                  type="button"
-                  onClick={() => setExpandedIds((prev) => ({ ...prev, [g.id]: !prev[g.id] }))}
-                  style={{ alignSelf: 'flex-start', fontSize: 11, color: 'var(--accent)', fontWeight: 700, padding: 0 }}
-                >
-                  {isExpanded ? '접기 ▲' : '전체 보기 ▼'}
-                </button>
-              )}
+                  {g.symptom && (
+                    <div style={{ fontSize: 11, color: '#6b7280', background: '#f9fafb', padding: '4px 7px', borderRadius: 6 }}>
+                      <strong>증상/키워드:</strong> <HighlightText text={g.symptom} query={search} />
+                    </div>
+                  )}
 
-              {g.links && g.links.length > 0 && (
-                <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 2 }}>
-                  {g.links.map((lk, idx) => (
-                    <a
-                      key={idx}
-                      href={lk.url}
-                      target="_blank"
-                      rel="noreferrer"
+                  {g.resolution && (
+                    <div
                       style={{
-                        fontSize: 11,
-                        fontWeight: 600,
-                        padding: '3px 8px',
-                        borderRadius: 6,
-                        background: '#eff6ff',
-                        color: '#1d4ed8',
-                        border: '1px solid #bfdbfe',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 3,
-                        textDecoration: 'none'
+                        fontSize: 12,
+                        color: '#1f2937',
+                        whiteSpace: 'pre-wrap',
+                        lineHeight: 1.5,
+                        background: '#fffbeb',
+                        border: '1px solid #fde68a',
+                        padding: '6px 8px',
+                        borderRadius: 7,
+                        maxHeight: !search.trim() && isLong && !isExpanded ? 115 : undefined,
+                        overflow: !search.trim() && isLong && !isExpanded ? 'hidden' : undefined
                       }}
                     >
-                      <ExternalLink size={11} /> {lk.label}
-                    </a>
-                  ))}
-                </div>
-              )}
-            </div>
-          );
-        })}
+                      <HighlightText text={isExpanded ? g.resolution : snippetInfo.text} query={search} />
+                    </div>
+                  )}
 
-        {!missingTable && filtered.length === 0 && (
-          <div style={{ textAlign: 'center', padding: 24, fontSize: 12, color: '#9ca3af' }}>
-            {guides.length === 0
-              ? '등록된 A/S 대응 카드가 없습니다. 시드 SQL을 실행하거나 [+ 추가] / [가져오기]를 이용해 주세요.'
-              : `'${search}' 검색 결과가 없습니다. 상단 [✨ AI 분석]으로 바로 대응법을 확인해 보세요!`}
+                  {isLong && (
+                    <button
+                      type="button"
+                      onClick={() => setExpandedIds((prev) => ({ ...prev, [g.id]: !prev[g.id] }))}
+                      style={{ alignSelf: 'flex-start', fontSize: 11, color: 'var(--accent)', fontWeight: 700, padding: 0 }}
+                    >
+                      {isExpanded ? '접기 ▲' : '전체 보기 ▼'}
+                    </button>
+                  )}
+
+                  {g.links && g.links.length > 0 && (
+                    <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 2 }}>
+                      {g.links.map((lk, idx) => (
+                        <a
+                          key={idx}
+                          href={lk.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 600,
+                            padding: '3px 8px',
+                            borderRadius: 6,
+                            background: '#eff6ff',
+                            color: '#1d4ed8',
+                            border: '1px solid #bfdbfe',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 3,
+                            textDecoration: 'none'
+                          }}
+                        >
+                          <ExternalLink size={11} /> {lk.label}
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {filtered.length > guideLimit && (
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => setGuideLimit((n) => n + 15)}
+                style={{ border: '1px solid #d1d5db', padding: '7px 0', fontWeight: 700, fontSize: 12 }}
+              >
+                나머지 {filtered.length - guideLimit}건 더 보기
+              </button>
+            )}
+
+            {!missingTable && filtered.length === 0 && (
+              <div style={{ textAlign: 'center', padding: 20, fontSize: 12, color: '#9ca3af', display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'center' }}>
+                <div>
+                  {guides.length === 0
+                    ? '등록된 A/S 대응 카드가 없습니다. 시드 SQL을 실행하거나 [+ 추가] / [가져오기]를 이용해 주세요.'
+                    : `'${search}' 대응 가이드 검색 결과가 없습니다.`}
+                </div>
+                {search.trim() && matchedCompanyHistories.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={() => setViewMode('history')}
+                    style={{ fontSize: 12, padding: '6px 12px' }}
+                  >
+                    🏢 &apos;{search.trim()}&apos; 업체 지원이력 {matchedCompanyHistories.length}곳 보기
+                  </button>
+                )}
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        </>
+      ) : (
+        /* 🏢 업체별 지원이력 검색 뷰 */
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+            <label style={{ fontSize: 11, color: '#4b5563', display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer', fontWeight: 600 }}>
+              <input
+                type="checkbox"
+                checked={onlyRichHistory}
+                onChange={(e) => setOnlyRichHistory(e.target.checked)}
+              />
+              상세내용 있는 이력만 보기
+            </label>
+            <span style={{ fontSize: 11, color: '#6b7280', fontWeight: 600 }}>
+              {loadingCompanies ? '업체 이력 불러오는 중...' : `이력 보유 ${companiesWithHistory.length}곳 중 ${matchedCompanyHistories.length}곳`}
+            </span>
+          </div>
+
+          {companiesWithHistory.length === 0 && !loadingCompanies && (
+            <div style={{ padding: 14, borderRadius: 8, background: '#f9fafb', border: '1px solid #e5e7eb', fontSize: 12, color: '#4b5563', lineHeight: 1.55 }}>
+              아직 반영된 업체 지원이력이 없습니다.<br />
+              <strong>[업체] 탭 → [CSV/엑셀/JSON]</strong>에서 <code>vzon_support_history_FULL_*.json</code> 파일을 올리면 1,359곳 이력이 바로 연동됩니다.
+            </div>
+          )}
+
+          {visibleCompanies.map(({ company, events, totalEvents, richCount }) => {
+            const isAllOpen = !!expandedCompanyHist[company.id];
+            const showEvents = isAllOpen ? events : events.slice(0, 5);
+
+            return (
+              <div key={company.id} className="card" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                      <strong style={{ fontSize: 13, color: '#111827' }}>
+                        <HighlightText text={company.name} query={search} />
+                      </strong>
+                      {company.van && (
+                        <span style={{ fontSize: 10, fontWeight: 800, padding: '1px 5px', borderRadius: 5, background: '#dbeafe', color: '#1d4ed8' }}>
+                          {company.van}
+                        </span>
+                      )}
+                      <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 5px', borderRadius: 5, background: '#f3f4f6', color: '#374151' }}>
+                        총 {totalEvents}건{richCount > 0 ? ` · 상세 ${richCount}건` : ''}
+                      </span>
+                    </div>
+                    {(company.biz_no || company.tel || company.mobile) && (
+                      <div style={{ fontSize: 11, color: '#6b7280', marginTop: 2 }}>
+                        {[company.biz_no, company.tel || company.mobile].filter(Boolean).join(' · ')}
+                      </div>
+                    )}
+                  </div>
+                  {onOpenCompany && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenCompany({ id: company.id, name: company.name, bizNo: company.biz_no })}
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 700,
+                        padding: '4px 8px',
+                        borderRadius: 7,
+                        background: 'var(--accent-soft)',
+                        color: 'var(--accent)',
+                        border: '1px solid var(--accent-border)',
+                        whiteSpace: 'nowrap',
+                        flexShrink: 0
+                      }}
+                    >
+                      업체정보 ↗
+                    </button>
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  {showEvents.map((h, idx) => {
+                    const orderOnly = isOrderOnlySummary(h);
+                    const typeLbl = formatHistoryType(h.type);
+                    const statusLbl = formatHistoryStatus(h.status);
+                    return (
+                      <div
+                        key={idx}
+                        style={{
+                          padding: '5px 7px',
+                          borderRadius: 6,
+                          background: orderOnly ? '#f9fafb' : '#fffbeb',
+                          border: orderOnly ? '1px solid #e5e7eb' : '1px solid #fde68a',
+                          fontSize: 11,
+                          lineHeight: 1.45
+                        }}
+                      >
+                        <div style={{ fontSize: 10, color: '#4b5563', display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
+                          <span style={{ fontWeight: 700, color: 'var(--accent)' }}>{h.date || '-'}</span>
+                          {typeLbl && (
+                            <span style={{ padding: '0 4px', borderRadius: 4, background: '#e0e7ff', color: '#3730a3', fontWeight: 700 }}>
+                              {typeLbl}
+                            </span>
+                          )}
+                          {statusLbl && (
+                            <span style={{ padding: '0 4px', borderRadius: 4, background: '#dcfce7', color: '#166534', fontWeight: 700 }}>
+                              {statusLbl}
+                            </span>
+                          )}
+                          {h.charger && (
+                            <span>
+                              · <HighlightText text={h.charger} query={search} />
+                            </span>
+                          )}
+                          {h.orderNo && (
+                            <span style={{ color: '#9ca3af' }}>
+                              <HighlightText text={h.orderNo} query={search} />
+                            </span>
+                          )}
+                        </div>
+                        {!orderOnly && h.summary && (
+                          <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: '#1f2937', marginTop: 3 }}>
+                            <HighlightText text={h.summary} query={search} />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {events.length > 5 && (
+                  <button
+                    type="button"
+                    onClick={() => setExpandedCompanyHist((prev) => ({ ...prev, [company.id]: !prev[company.id] }))}
+                    style={{ alignSelf: 'flex-start', fontSize: 11, color: 'var(--accent)', fontWeight: 700, padding: 0 }}
+                  >
+                    {isAllOpen ? '이력 접기 ▲' : `이력 전체 보기 (${events.length}건) ▼`}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+
+          {matchedCompanyHistories.length > historyLimit && (
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => setHistoryLimit((n) => n + 20)}
+              style={{ border: '1px solid #d1d5db', padding: '7px 0', fontWeight: 700, fontSize: 12 }}
+            >
+              업체 더 보기 ({historyLimit} / {matchedCompanyHistories.length})
+            </button>
+          )}
+
+          {companiesWithHistory.length > 0 && matchedCompanyHistories.length === 0 && (
+            <div style={{ textAlign: 'center', padding: 20, fontSize: 12, color: '#9ca3af' }}>
+              &apos;{search}&apos;와 일치하는 업체 지원이력이 없습니다.
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

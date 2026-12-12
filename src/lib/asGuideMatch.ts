@@ -64,13 +64,19 @@ export async function fetchAsGuidesCached(): Promise<{ items: AsGuideItem[]; mis
   }
 }
 
+export function extractQueryTokens(query: string): string[] {
+  return String(query || '')
+    .trim()
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+
 /**
  * 공백 구분 다중 키워드 AND 검색 + 하이픈/대소문자 무시 장비명 매칭
  */
 export function matchesAsGuide(guide: AsGuideItem, query: string): boolean {
-  const q = String(query || '').trim();
-  if (!q) return true;
-  const tokens = q.split(/\s+/).filter(Boolean);
+  const tokens = extractQueryTokens(query);
   if (tokens.length === 0) return true;
 
   const rawHay = [
@@ -92,6 +98,99 @@ export function matchesAsGuide(guide: AsGuideItem, query: string): boolean {
     const nt = normalizeEquipKey(tok);
     return nt.length >= 2 && normHay.includes(nt);
   });
+}
+
+/**
+ * 검색어 관련도 점수 계산 (제목/장비태그 > 증상 > 본문 > 카테고리 순)
+ */
+export function scoreAsGuide(guide: AsGuideItem, query: string): number {
+  const tokens = extractQueryTokens(query);
+  if (tokens.length === 0) return guide.pinned ? 10 : 0;
+
+  const titleLower = (guide.title || '').toLowerCase();
+  const titleNorm = normalizeEquipKey(guide.title || '');
+  const symptomLower = (guide.symptom || '').toLowerCase();
+  const resLower = (guide.resolution || '').toLowerCase();
+  const tagsLower = (guide.equipment_tags || []).map((t) => t.toLowerCase());
+  const tagsNorm = (guide.equipment_tags || []).map((t) => normalizeEquipKey(t));
+  const fullQ = tokens.join(' ').toLowerCase();
+
+  let score = 0;
+  if (titleLower === fullQ) score += 200;
+  else if (titleLower.includes(fullQ)) score += 90;
+
+  for (const tok of tokens) {
+    const lt = tok.toLowerCase();
+    const nt = normalizeEquipKey(tok);
+
+    if (titleLower.includes(lt) || (nt.length >= 2 && titleNorm.includes(nt))) {
+      score += 55;
+    }
+    if (tagsLower.some((t) => t === lt) || (nt.length >= 2 && tagsNorm.some((t) => t === nt))) {
+      score += 50;
+    } else if (tagsLower.some((t) => t.includes(lt)) || (nt.length >= 2 && tagsNorm.some((t) => t.includes(nt)))) {
+      score += 35;
+    }
+    if (symptomLower.includes(lt)) {
+      score += 25;
+    }
+    if (resLower.includes(lt)) {
+      score += 10;
+    }
+  }
+
+  if (guide.pinned) score += 3;
+  return score;
+}
+
+/**
+ * 긴 대응 본문에서 검색어가 포함된 핵심 줄만 발췌 (하이라이트가 가려지지 않도록)
+ */
+export function buildMatchingSnippet(text: string, query: string, maxLines = 5): { text: string; truncated: boolean } {
+  const raw = String(text || '');
+  const tokens = extractQueryTokens(query);
+  if (!raw || tokens.length === 0) {
+    return { text: raw, truncated: raw.length > 260 };
+  }
+
+  const lines = raw.split('\n');
+  if (lines.length <= maxLines && raw.length <= 280) {
+    return { text: raw, truncated: false };
+  }
+
+  const lowerTokens = tokens.map((t) => t.toLowerCase());
+  const hitIndices: number[] = [];
+  lines.forEach((ln, idx) => {
+    const ll = ln.toLowerCase();
+    if (lowerTokens.some((t) => ll.includes(t))) {
+      hitIndices.push(idx);
+    }
+  });
+
+  if (hitIndices.length === 0) {
+    const slice = lines.slice(0, maxLines).join('\n');
+    return { text: slice.length > 260 ? `${slice.slice(0, 260)}...` : slice, truncated: true };
+  }
+
+  const picked = new Set<number>();
+  for (const hi of hitIndices) {
+    if (hi > 0) picked.add(hi - 1);
+    picked.add(hi);
+    if (hi + 1 < lines.length) picked.add(hi + 1);
+    if (picked.size >= maxLines) break;
+  }
+
+  const sorted = Array.from(picked).sort((a, b) => a - b).slice(0, maxLines);
+  const out: string[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const idx = sorted[i];
+    if (i === 0 && idx > 0) out.push('...');
+    else if (i > 0 && idx > sorted[i - 1] + 1) out.push('...');
+    out.push(lines[idx]);
+  }
+  if (sorted[sorted.length - 1] < lines.length - 1) out.push('...');
+
+  return { text: out.join('\n'), truncated: true };
 }
 
 /**

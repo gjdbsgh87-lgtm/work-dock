@@ -667,6 +667,8 @@
       word-break: keep-all;
     }
     .popup-title { font-size: 14px; font-weight: 700; margin-bottom: 4px; }
+    .popup-company-link { color: #0f172a; text-decoration: none; border-bottom: 1.5px dashed #3b82f6; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; }
+    .popup-company-link:hover { color: #1d4ed8; border-bottom-style: solid; }
     .popup-region {
       display: inline-block;
       background: #e2e8f0;
@@ -2007,12 +2009,17 @@
         ? `<div style="margin-top:4px; padding:5px 6px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:6px; font-size:11px; color:#1e3a8a;"><b>📦 설치장비 (${m.installedEquipments.length}):</b><br>${m.installedEquipments.map(eq => `• ${escapeHtml(eq.name)}${eq.qty > 1 ? ` ×${eq.qty}` : ''}${eq.contract ? ` (${escapeHtml(eq.contract)})` : ''}`).join('<br>')}</div>`
         : '';
       const supportHtml = (m.supportHistory && m.supportHistory.length > 0)
-        ? `<div style="margin-top:5px; padding:6px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; font-size:10.5px; color:#334155; max-height:180px; overflow-y:auto;"><b>🛠️ 지원이력 (${m.supportHistory.length}건):</b>${m.supportHistory.map(h => `<div style="margin-top:4px; border-top:1px solid #e2e8f0; padding-top:4px;"><div><b>${escapeHtml(h.date || '')}</b> ${h.type ? `[${escapeHtml(h.type)}] ` : ''}${h.charger ? `(${escapeHtml(h.charger)})` : ''}</div><div style="white-space:pre-wrap; word-break:break-word; margin-top:2px; line-height:1.4;">${escapeHtml(h.summary || '')}</div></div>`).join('')}</div>`
+        ? `<div style="margin-top:5px; padding:6px; background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; font-size:10.5px; color:#334155; max-height:180px; overflow-y:auto;"><b>🛠️ 지원이력 (${m.supportHistory.length}건):</b>${m.supportHistory.slice(0, 15).map(h => {
+            const rawSum = String(h.summary || '').trim();
+            const ono = String(h.orderNo || '').trim();
+            const isOnlyNo = !rawSum || (ono && rawSum === ono) || /^(REQ|WFF|IST|SOR)-[0-9]+$/i.test(rawSum);
+            return `<div style="margin-top:4px; border-top:1px solid #e2e8f0; padding-top:4px;"><div><b>${escapeHtml(h.date || '')}</b> ${h.type ? `[${escapeHtml(h.type)}] ` : ''}${h.charger ? `(${escapeHtml(h.charger)}) ` : ''}${ono ? `<span style="color:#94a3b8;">${escapeHtml(ono)}</span>` : ''}</div>${!isOnlyNo ? `<div style="white-space:pre-wrap; word-break:break-word; margin-top:2px; line-height:1.4;">${escapeHtml(rawSum)}</div>` : ''}</div>`;
+          }).join('')}</div>`
         : '';
 
       return `
         <div class="popup-box">
-          <div class="popup-title">${wtBadge}${escapeHtml(m.name)}</div>
+          <div class="popup-title">${wtBadge}<a href="javascript:void(0)" class="popup-company-link" onclick="window.openCompanyInSideNote('${encodeURIComponent(m.id)}'); return false;" title="사이드노트 업체정보로 이동">${escapeHtml(m.name)}<span style="font-size:11px; color:#2563eb; font-weight:800;">↗</span></a></div>
           ${buildVanBadgesHtml(m)}
           ${regionTag ? `<div class="popup-region">${escapeHtml(regionTag)}</div>` : ''}
           <div><b>주소:</b> ${escapeHtml(cleanDisplayAddr(m.address))}</div>
@@ -2367,6 +2374,42 @@
       persistSelected();
       if (lastRouteState) {
         renderRouteSummaryCard();
+      }
+    };
+
+    window.openCompanyInSideNote = function(encodedId) {
+      const id = decodeURIComponent(encodedId || '');
+      const m = allMerchants.find(x => x.id === id);
+      if (!m) return;
+      const payload = {
+        type: 'open_company',
+        id: m.id || '',
+        name: m.name || '',
+        bizNo: m.bizNo || '',
+        ts: Date.now()
+      };
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          const bc = new BroadcastChannel('sidenote_bridge');
+          bc.postMessage(payload);
+          bc.close();
+        }
+      } catch (e) {}
+      try {
+        localStorage.setItem('sidenote_jump_company', JSON.stringify(payload));
+      } catch (e) {}
+      const baseOrigin = (window.location.origin && window.location.origin !== 'null' && !window.location.origin.startsWith('file:'))
+        ? window.location.origin
+        : 'https://work-dock-phi.vercel.app';
+      const qs = new URLSearchParams({
+        tab: 'company',
+        company: m.name || '',
+        companyId: m.id || '',
+        bizNo: m.bizNo || ''
+      });
+      window.open(`${baseOrigin}/?${qs.toString()}`, 'sidenote_app');
+      if (typeof showToast === 'function') {
+        showToast(`사이드노트 업체정보로 이동: ${m.name}`);
       }
     };
 

@@ -96,6 +96,7 @@ export default function App() {
     return p.defaultTab;
   });
   const [focusDate, setFocusDate] = useState<string | undefined>(undefined);
+  const [focusCompany, setFocusCompany] = useState<{ id?: string; name?: string; bizNo?: string; ts: number } | null>(null);
   const notifiedIds = useRef<Set<string>>(new Set());
 
   const { loc, current, daily, hourly, updateLoc } = useWeatherData();
@@ -360,6 +361,67 @@ export default function App() {
     setTab('calendar');
   };
 
+  const openCompanyInTab = (target: { id?: string; name?: string; bizNo?: string }) => {
+    setFocusCompany({ ...target, ts: Date.now() });
+    openTab('company');
+  };
+
+  // 지도(map.html)에서 업체명 클릭 시 URL 파라미터 / BroadcastChannel / storage로 업체정보 바로 이동
+  useEffect(() => {
+    const applyJump = (payload: { id?: string; name?: string; bizNo?: string } | null) => {
+      if (!payload || (!payload.id && !payload.name && !payload.bizNo)) return;
+      setFocusCompany({ id: payload.id, name: payload.name, bizNo: payload.bizNo, ts: Date.now() });
+      setTab('company');
+      if (isDesktop) {
+        window.electronAPI?.setExpanded(true).then(() => setExpanded(true)).catch(() => {});
+      }
+    };
+
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const qTab = params.get('tab');
+      const qComp = params.get('company') || '';
+      const qId = params.get('companyId') || '';
+      const qBiz = params.get('bizNo') || '';
+      if (qTab === 'company' || qComp || qId || qBiz) {
+        applyJump({ id: qId || undefined, name: qComp || undefined, bizNo: qBiz || undefined });
+        window.history.replaceState({}, '', window.location.pathname);
+      }
+    } catch {
+      // ignore
+    }
+
+    let bc: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        bc = new BroadcastChannel('sidenote_bridge');
+        bc.onmessage = (ev) => {
+          const msg = ev.data;
+          if (msg && msg.type === 'open_company') {
+            applyJump({ id: msg.id, name: msg.name, bizNo: msg.bizNo });
+          }
+        };
+      }
+    } catch {
+      // ignore
+    }
+
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key !== 'sidenote_jump_company' || !ev.newValue) return;
+      try {
+        const parsed = JSON.parse(ev.newValue);
+        applyJump({ id: parsed.id, name: parsed.name, bizNo: parsed.bizNo });
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      bc?.close();
+    };
+  }, [isDesktop]);
+
   const canUseApp = Boolean(session) || (!isOnline && hadLogin);
 
   const pendingBanner = (!isOnline || pendingOps.length > 0) && (
@@ -509,9 +571,9 @@ export default function App() {
     ) : tab === 'memo' ? (
       <MemoTab />
     ) : tab === 'equipment' ? (
-      <EquipmentTab />
+      <EquipmentTab onOpenCompany={openCompanyInTab} />
     ) : (
-      <CompanyTab onOpenDay={openDateInCalendar} staleDays={prefs.staleDays} />
+      <CompanyTab onOpenDay={openDateInCalendar} staleDays={prefs.staleDays} focusCompany={focusCompany} />
     );
 
   const visibleMobileTabs = prefs.tabOrder.filter((t) => prefs.showWeatherOnMobile || t !== 'weather');
