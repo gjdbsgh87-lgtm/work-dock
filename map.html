@@ -3824,14 +3824,34 @@
           <div style="display:flex; flex-direction:column; gap:5px; margin-bottom:8px; padding:7px; background:rgba(37,99,235,0.12); border:1px solid rgba(59,130,246,0.3); border-radius:7px;">
             <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
               <span style="font-size:11px; color:#cbd5e1; font-weight:700;">🕘 출발</span>
-              <input type="time" id="routeDepartTime" value="${routeTimePrefs.departTime}" onchange="window.updateRouteTimePref('departTime', this.value)" style="font-size:11px; padding:2px 5px; width:96px; flex:none;" title="출발 시간" />
+              <select id="routeDepartTime" onchange="window.updateRouteTimePref('departTime', this.value)" style="font-size:11px; padding:2px 5px; width:74px; flex:none;" title="출발 시간 (15분 단위)">
+                ${(() => {
+                  const opts = [];
+                  for (let h = 7; h <= 21; h++) {
+                    for (let m = 0; m < 60; m += 15) {
+                      if (h === 21 && m > 0) break;
+                      const v = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+                      opts.push(`<option value="${v}" ${routeTimePrefs.departTime === v ? 'selected' : ''}>${v}</option>`);
+                    }
+                  }
+                  return opts.join('');
+                })()}
+              </select>
               <span style="font-size:11px; color:#cbd5e1; font-weight:700;">작업</span>
-              <select id="routeStayMin" onchange="window.updateRouteTimePref('stayMin', this.value)" style="font-size:11px; padding:2px 5px; width:76px; flex:none;" title="매장당 예상 체류시간">
-                ${[15, 20, 30, 45, 60].map(v => `<option value="${v}" ${routeTimePrefs.stayMin === v ? 'selected' : ''}>${v}분/곳</option>`).join('')}
+              <select id="routeStayMin" onchange="window.updateRouteTimePref('stayMin', this.value)" style="font-size:11px; padding:2px 5px; width:84px; flex:none;" title="매장당 예상 체류시간">
+                ${[
+                  [15, '15분'],
+                  [20, '20분'],
+                  [30, '30분'],
+                  [45, '45분'],
+                  [60, '1시간'],
+                  [120, '2시간'],
+                  [180, '3시간']
+                ].map(([v, lbl]) => `<option value="${v}" ${Number(routeTimePrefs.stayMin) === v ? 'selected' : ''}>${lbl}/곳</option>`).join('')}
               </select>
               <label style="display:inline-flex; align-items:center; gap:3px; font-size:10.5px; color:#86efac; font-weight:700; cursor:pointer;">
                 <input type="checkbox" id="routeAvoidFoodToggle" ${routeTimePrefs.avoidFoodLunch ? 'checked' : ''} onchange="window.updateRouteTimePref('avoidFoodLunch', this.checked)" style="width:auto; margin:0;" />
-                🍜 음식점피크회피
+                🍜 피크회피
               </label>
               <label style="display:inline-flex; align-items:center; gap:3px; font-size:10.5px; color:#fde68a; font-weight:700; cursor:pointer;">
                 <input type="checkbox" id="routeLunchToggle" ${routeTimePrefs.autoLunch ? 'checked' : ''} onchange="window.updateRouteTimePref('autoLunch', this.checked)" style="width:auto; margin:0;" />
@@ -3839,12 +3859,12 @@
               </label>
             </div>
             <div style="display:flex; gap:4px; align-items:center; flex-wrap:wrap;">
-              <input type="date" id="calTargetDate" value="${new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10)}" style="font-size:11px; padding:3px 5px; width:118px; flex:none;" />
+              <input type="date" id="calTargetDate" value="${(new URLSearchParams(window.location.search).get('date')) || new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10)}" style="font-size:11px; padding:3px 5px; width:118px; flex:none;" />
               <select id="calSaveMode" style="font-size:11px; padding:3px 5px; flex:1; min-width:110px;">
-                <option value="single" selected>일정 1건으로 등록 (기본)</option>
+                <option value="single" selected>일정 1건 등록·수정 (기본)</option>
                 <option value="split">업체별 기록 각각 등록</option>
               </select>
-              <button onclick="window.sendRouteToSideNoteCalendar()" class="btn-accent" style="font-size:11px; padding:4px 8px; white-space:nowrap;">📅 일정 등록</button>
+              <button onclick="window.sendRouteToSideNoteCalendar()" class="btn-accent" style="font-size:11px; padding:4px 9px; white-space:nowrap; font-weight:700;">📅 일정 저장·업데이트</button>
             </div>
           </div>
           ${routeMemo.trim() ? `<div class="route-memo-box">📝 ${escapeHtml(routeMemo.trim())}</div>` : ''}
@@ -4042,28 +4062,65 @@
           });
           memoLines.push(`🗺️ ${shareUrl}`);
 
-          const res = await fetch(`${SUPABASE_URL}/rest/v1/calendar_events`, {
-            method: 'POST',
-            headers: {
-              'apikey': SUPABASE_ANON_KEY,
-              'Authorization': `Bearer ${session.access_token}`,
-              'Content-Type': 'application/json',
-              'Prefer': 'return=minimal'
-            },
-            body: JSON.stringify({
-              event_date: targetDate,
-              title,
-              memo: memoLines.join('\n'),
-              event_kind: '중요',
-              repeat_rule: 'none',
-              remind_time: '',
-              alert_days: [],
-              alert_slot: 'am',
-              done: false
-            })
-          });
-          if (!res.ok) throw new Error('일정 저장 실패');
-          showToast(`✅ ${targetDate} 일정 1건으로 등록되었습니다!`);
+          const urlEvId = new URLSearchParams(window.location.search).get('evId');
+          let existingEventId = null;
+
+          // 1) URL로 넘어온 기존 일정 ID가 있고 같은 날짜라면 바로 덮어쓰기 대상 지정
+          if (urlEvId) {
+            try {
+              const chk = await supabaseAuthedFetch(`/rest/v1/calendar_events?id=eq.${encodeURIComponent(urlEvId)}&select=id,event_date`);
+              if (chk && chk.ok) {
+                const arr = await chk.json();
+                if (Array.isArray(arr) && arr[0] && arr[0].event_date === targetDate) {
+                  existingEventId = arr[0].id;
+                }
+              }
+            } catch (e) {}
+          }
+
+          // 2) 아니면 해당 날짜에 이미 있는 [방문 경로] 일정을 찾아 중복 생성 대신 자동 업데이트!
+          if (!existingEventId) {
+            try {
+              const findRes = await supabaseAuthedFetch(
+                `/rest/v1/calendar_events?event_date=eq.${encodeURIComponent(targetDate)}&title=ilike.*방문%20경로*&select=id,title&order=created_at.desc&limit=1`
+              );
+              if (findRes && findRes.ok) {
+                const arr = await findRes.json();
+                if (Array.isArray(arr) && arr[0]) existingEventId = arr[0].id;
+              }
+            } catch (e) {}
+          }
+
+          if (existingEventId) {
+            const patchRes = await supabaseAuthedFetch(`/rest/v1/calendar_events?id=eq.${encodeURIComponent(existingEventId)}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json', 'Prefer': 'return=minimal' },
+              body: JSON.stringify({
+                title,
+                memo: memoLines.join('\n')
+              })
+            });
+            if (!patchRes || !patchRes.ok) throw new Error('기존 일정 업데이트 실패');
+            showToast(`🔄 ${targetDate} 기존 방문 경로 일정을 바로 업데이트했습니다!`);
+          } else {
+            const res = await supabaseAuthedFetch('/rest/v1/calendar_events', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'Prefer': 'return=minimal' },
+              body: JSON.stringify({
+                event_date: targetDate,
+                title,
+                memo: memoLines.join('\n'),
+                event_kind: '중요',
+                repeat_rule: 'none',
+                remind_time: '',
+                alert_days: [],
+                alert_slot: 'am',
+                done: false
+              })
+            });
+            if (!res || !res.ok) throw new Error('일정 저장 실패');
+            showToast(`✅ ${targetDate} 새 방문 경로 일정으로 등록되었습니다!`);
+          }
         } else {
           const rows = ordered.map((m, i) => {
             const c = getConstraint(m.id);
@@ -4077,17 +4134,12 @@
               photos: []
             };
           });
-          const res = await fetch(`${SUPABASE_URL}/rest/v1/visit_logs`, {
+          const res = await supabaseAuthedFetch('/rest/v1/visit_logs', {
             method: 'POST',
-            headers: {
-              'apikey': SUPABASE_ANON_KEY,
-              'Authorization': `Bearer ${session.access_token}`,
-              'Content-Type': 'application/json',
-              'Prefer': 'return=minimal'
-            },
+            headers: { 'Content-Type': 'application/json', 'Prefer': 'return=minimal' },
             body: JSON.stringify(rows)
           });
-          if (!res.ok) throw new Error('업무기록 저장 실패');
+          if (!res || !res.ok) throw new Error('업무기록 저장 실패');
           showToast(`✅ ${targetDate} 업체별 업무기록 ${rows.length}건으로 등록되었습니다!`);
         }
       } catch (err) {

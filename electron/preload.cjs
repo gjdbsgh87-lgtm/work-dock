@@ -18,6 +18,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   reloadApp: () => ipcRenderer.invoke('dock:reload'),
   checkForUpdates: () => ipcRenderer.invoke('dock:check-updates'),
   notify: (title, body) => ipcRenderer.invoke('dock:notify', { title, body }),
+  openMapWindow: (url) => ipcRenderer.invoke('dock:open-map-window', url),
+  openExternal: (url) => ipcRenderer.invoke('dock:open-external', url),
   closeApp: () => ipcRenderer.invoke('dock:close'),
   onExpandedChanged: (cb) => {
     const handler = (_e, val) => cb(val);

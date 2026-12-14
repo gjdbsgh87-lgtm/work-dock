@@ -410,6 +410,52 @@ ipcMain.handle('dock:notify', (_event, { title, body }) => {
     n.show();
   }
 });
+let mapWin = null;
+ipcMain.handle('dock:open-map-window', (_event, targetUrl) => {
+  const url = String(targetUrl || 'https://work-dock-phi.vercel.app/map.html');
+  const appIcon = path.join(__dirname, 'icon.png');
+  if (mapWin && !mapWin.isDestroyed()) {
+    if (mapWin.isMinimized()) mapWin.restore();
+    mapWin.loadURL(url);
+    mapWin.show();
+    mapWin.focus();
+    return true;
+  }
+  mapWin = new BrowserWindow({
+    width: 1280,
+    height: 860,
+    minWidth: 900,
+    minHeight: 620,
+    title: 'SideNote 업체지도',
+    icon: fs.existsSync(appIcon) ? appIcon : undefined,
+    autoHideMenuBar: true,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+  mapWin.webContents.setWindowOpenHandler(({ url: childUrl }) => {
+    if (childUrl.startsWith('http://') || childUrl.startsWith('https://')) {
+      shell.openExternal(childUrl);
+      return { action: 'deny' };
+    }
+    return { action: 'allow' };
+  });
+  mapWin.on('closed', () => {
+    mapWin = null;
+  });
+  mapWin.loadURL(url);
+  return true;
+});
+
+ipcMain.handle('dock:open-external', (_event, targetUrl) => {
+  const url = String(targetUrl || 'https://work-dock-phi.vercel.app');
+  if (url.startsWith('http://') || url.startsWith('https://')) {
+    shell.openExternal(url);
+  }
+  return true;
+});
+
 ipcMain.handle('dock:close', () => app.quit());
 
 app.on('will-quit', () => {

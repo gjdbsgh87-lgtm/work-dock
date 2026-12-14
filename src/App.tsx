@@ -6,6 +6,7 @@ import {
   ChevronRight,
   CloudSun,
   Cpu,
+  Globe,
   MapPin,
   Pin,
   Power,
@@ -51,6 +52,8 @@ declare global {
       openBackupDir: () => Promise<string>;
       reloadApp: () => Promise<void>;
       checkForUpdates?: () => Promise<unknown>;
+      openMapWindow?: (url: string) => Promise<boolean>;
+      openExternal?: (url: string) => Promise<boolean>;
       notify: (title: string, body: string) => Promise<void>;
       closeApp: () => Promise<void>;
       onExpandedChanged: (cb: (expanded: boolean) => void) => () => void;
@@ -318,7 +321,20 @@ export default function App() {
     if (isRouteSpecificUrl(url)) {
       localStorage.setItem('sidenote_recent_map_url', url);
     }
+    if (window.electronAPI?.openMapWindow) {
+      window.electronAPI.openMapWindow(url);
+      return;
+    }
     window.open(url, '_blank', 'noopener,noreferrer');
+  };
+
+  const openWebSideNote = () => {
+    const webUrl = 'https://work-dock-phi.vercel.app';
+    if (window.electronAPI?.openExternal) {
+      window.electronAPI.openExternal(webUrl);
+    } else {
+      window.open(webUrl, '_blank', 'noopener,noreferrer');
+    }
   };
 
   const handleMapButtonClick = async () => {
@@ -664,6 +680,11 @@ export default function App() {
         </button>
 
         <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <button className="rail-btn" onClick={openWebSideNote} title="웹 브라우저에서 SideNote 열기">
+            <Globe size={15} />
+            <span>웹</span>
+          </button>
+
           {expanded && (
             <button className="rail-btn" onClick={() => setShowSettings(true)} title="설정 · 모니터 · 백업">
               <Settings size={15} />

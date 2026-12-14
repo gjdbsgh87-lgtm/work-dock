@@ -327,6 +327,7 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
   const [copiedBizKey, setCopiedBizKey] = useState<string | null>(null);
   const [copiedAddrKey, setCopiedAddrKey] = useState<string | null>(null);
   const [expandedStopInfo, setExpandedStopInfo] = useState<Record<string, boolean>>({});
+  const [prepOpenEv, setPrepOpenEv] = useState<Record<string, boolean>>({});
   const [prepChecked, setPrepChecked] = useState<Record<string, boolean>>({});
   const [copiedPrepEvId, setCopiedPrepEvId] = useState<string | null>(null);
   const [memoPrepRules, setMemoPrepRules] = useState<{ trigger: string; item: string }[]>([]);
@@ -1196,6 +1197,45 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
     };
   };
 
+  const moveRouteStopOrder = async (ev: CalEvent, fromOrder: number, delta: -1 | 1) => {
+    const memoLines = String(ev.memo || '').split(/\r?\n/);
+    const stopLineIndices: number[] = [];
+    memoLines.forEach((line, idx) => {
+      if (/^\d+\.\s*/.test(line.trim())) stopLineIndices.push(idx);
+    });
+    const pos = fromOrder - 1;
+    const targetPos = pos + delta;
+    if (pos < 0 || targetPos < 0 || pos >= stopLineIndices.length || targetPos >= stopLineIndices.length) return;
+
+    const idxA = stopLineIndices[pos];
+    const idxB = stopLineIndices[targetPos];
+    const nextLines = [...memoLines];
+    const bodyA = nextLines[idxA].replace(/^\s*\d+\.\s*/, '');
+    const bodyB = nextLines[idxB].replace(/^\s*\d+\.\s*/, '');
+    nextLines[idxA] = `${pos + 1}. ${bodyB}`;
+    nextLines[idxB] = `${targetPos + 1}. ${bodyA}`;
+    const nextMemo = nextLines.join('\n');
+
+    // Optimistic UI update + immediate Supabase DB save
+    setAllEvents((prev) => prev.map((x) => (x.id === ev.id ? { ...x, memo: nextMemo } : x)));
+    try {
+      await supabase.from('calendar_events').update({ memo: nextMemo }).eq('id', ev.id);
+    } catch {
+      // ignore offline
+    }
+  };
+
+  const openMapFromCalendar = (baseUrl: string, evId: string, evDate: string) => {
+    const sep = baseUrl.includes('?') ? '&' : '?';
+    const fullUrl = `${baseUrl}${sep}evId=${encodeURIComponent(evId)}&date=${encodeURIComponent(evDate)}`;
+    const api = (window as any).electronAPI;
+    if (api?.openMapWindow) {
+      api.openMapWindow(fullUrl);
+    } else {
+      window.open(fullUrl, '_blank', 'noopener,noreferrer');
+    }
+  };
+
   const copyPrepChecklist = async (
     evId: string,
     dateStr: string,
@@ -1777,73 +1817,81 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                                 initialQueueIndex: 0
                               });
                             };
+                            const isPrepOpen = !!prepOpenEv[ev.id];
                             return (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                              {/* 4) 진행률 바 + 6) 전체 연속 문자 버튼 */}
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '6px 8px', borderRadius: 8, background: '#fff', border: '1px solid #e2e8f0' }}>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                              {/* 압축된 1줄 경로 툴바 (진행률 + 준비물 접기/펼치기 + 연속문자) */}
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 5, padding: '7px 9px', borderRadius: 9, background: '#fff', border: '1px solid #e2e8f0' }}>
                                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
-                                  <span style={{ fontSize: 11, fontWeight: 800, color: doneCount === totalCount ? '#15803d' : '#1e3a8a' }}>
-                                    {doneCount === totalCount ? '🎉 전체 방문 완료' : `🚗 방문 진행률 ${doneCount}/${totalCount} (${pct}%)`}
+                                  <span style={{ fontSize: 11.5, fontWeight: 800, color: doneCount === totalCount ? '#15803d' : '#1e3a8a' }}>
+                                    {doneCount === totalCount ? '🎉 전체 완료' : `🚗 ${doneCount}/${totalCount} 완료 (${pct}%)`}
                                   </span>
-                                  {totalCount > 1 && (
-                                    <button
-                                      type="button"
-                                      onClick={openBatchSms}
-                                      style={{ fontSize: 10.5, padding: '3px 8px', borderRadius: 999, background: '#2563eb', color: '#fff', border: 'none', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}
-                                      title="이 방문 경로의 모든 매장에 연속으로 문자 보내기"
-                                    >
-                                      <MessageSquare size={10} /> 전체 연속 문자 ({totalCount}곳)
-                                    </button>
-                                  )}
+                                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                                    {prepData.totals.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setPrepOpenEv((prev) => ({ ...prev, [ev.id]: !prev[ev.id] }))}
+                                        style={{ fontSize: 10.5, padding: '3px 8px', borderRadius: 999, background: isPrepOpen ? '#fef3c7' : '#fffbeb', color: '#92400e', border: '1px solid #fcd34d', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}
+                                      >
+                                        <Package size={11} /> 준비물({prepData.totals.length}) {isPrepOpen ? '▴' : '▾'}
+                                      </button>
+                                    )}
+                                    {totalCount > 1 && (
+                                      <button
+                                        type="button"
+                                        onClick={openBatchSms}
+                                        style={{ fontSize: 10.5, padding: '3px 8px', borderRadius: 999, background: '#2563eb', color: '#fff', border: 'none', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}
+                                        title="이 방문 경로의 모든 매장에 연속으로 문자 보내기"
+                                      >
+                                        <MessageSquare size={10} /> 연속문자({totalCount})
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
-                                <div style={{ width: '100%', height: 6, borderRadius: 999, background: '#e2e8f0', overflow: 'hidden' }}>
+                                <div style={{ width: '100%', height: 5, borderRadius: 999, background: '#e2e8f0', overflow: 'hidden' }}>
                                   <div style={{ width: `${pct}%`, height: '100%', background: doneCount === totalCount ? '#16a34a' : '#2563eb', transition: 'width 0.25s ease' }} />
                                 </div>
+                                {isPrepOpen && prepData.totals.length > 0 && (
+                                  <div style={{ marginTop: 3, paddingTop: 6, borderTop: '1px dashed #fde68a', display: 'flex', flexDirection: 'column', gap: 5 }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                                      <span style={{ fontSize: 10.5, fontWeight: 700, color: '#92400e' }}>출발 전 체크 (클릭해 체크)</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => copyPrepChecklist(ev.id, ev.event_date, prepData)}
+                                        style={{ fontSize: 10, padding: '2px 7px', borderRadius: 999, background: copiedPrepEvId === ev.id ? '#dcfce7' : '#fff', color: copiedPrepEvId === ev.id ? '#15803d' : '#92400e', border: '1px solid #fcd34d', fontWeight: 700, cursor: 'pointer' }}
+                                      >
+                                        {copiedPrepEvId === ev.id ? '✓ 업체별 복사됨' : '📋 업체별 복사'}
+                                      </button>
+                                    </div>
+                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                                      {prepData.totals.map((it) => {
+                                        const pk = `${ev.id}-${it.label}`;
+                                        const checked = !!prepChecked[pk];
+                                        return (
+                                          <button
+                                            key={pk}
+                                            type="button"
+                                            onClick={() => setPrepChecked((prev) => ({ ...prev, [pk]: !prev[pk] }))}
+                                            style={{
+                                              fontSize: 10.5,
+                                              padding: '2px 7px',
+                                              borderRadius: 6,
+                                              border: `1px solid ${checked ? '#86efac' : '#fcd34d'}`,
+                                              background: checked ? '#dcfce7' : '#fff',
+                                              color: checked ? '#15803d' : '#78350f',
+                                              textDecoration: checked ? 'line-through' : 'none',
+                                              fontWeight: 700,
+                                              cursor: 'pointer'
+                                            }}
+                                          >
+                                            {checked ? '☑' : '☐'} {it.label} ×{it.count}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                )}
                               </div>
-
-                              {/* 5) 출발 전 준비물 체크리스트 (업체별 복사 + 모델 연계 부품 자동 표시) */}
-                              {prepData.totals.length > 0 && (
-                                <div style={{ padding: '6px 8px', borderRadius: 8, background: '#fffbeb', border: '1px solid #fde68a', display: 'flex', flexDirection: 'column', gap: 5 }}>
-                                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                                    <span style={{ fontSize: 11, fontWeight: 800, color: '#92400e', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                      <Package size={12} /> 출발 전 준비물 체크리스트
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onClick={() => copyPrepChecklist(ev.id, ev.event_date, prepData)}
-                                      style={{ fontSize: 10, padding: '2px 7px', borderRadius: 999, background: copiedPrepEvId === ev.id ? '#dcfce7' : '#fff', color: copiedPrepEvId === ev.id ? '#15803d' : '#92400e', border: '1px solid #fcd34d', fontWeight: 700, cursor: 'pointer' }}
-                                    >
-                                      {copiedPrepEvId === ev.id ? '✓ 업체별 복사됨' : '📋 업체별 준비물 복사'}
-                                    </button>
-                                  </div>
-                                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                                    {prepData.totals.map((it) => {
-                                      const pk = `${ev.id}-${it.label}`;
-                                      const checked = !!prepChecked[pk];
-                                      return (
-                                        <button
-                                          key={pk}
-                                          type="button"
-                                          onClick={() => setPrepChecked((prev) => ({ ...prev, [pk]: !prev[pk] }))}
-                                          style={{
-                                            fontSize: 10.5,
-                                            padding: '2px 7px',
-                                            borderRadius: 6,
-                                            border: `1px solid ${checked ? '#86efac' : '#fcd34d'}`,
-                                            background: checked ? '#dcfce7' : '#fff',
-                                            color: checked ? '#15803d' : '#78350f',
-                                            textDecoration: checked ? 'line-through' : 'none',
-                                            fontWeight: 700,
-                                            cursor: 'pointer'
-                                          }}
-                                        >
-                                          {checked ? '☑' : '☐'} {it.label} ×{it.count}
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-                              )}
 
                               {enrichedStops.map(({ st, matchedRecs, isDone, matchedComp, primaryPhone, secondaryPhone }) => {
                                 const bizDisplay = fmtBizNo(matchedComp?.biz_no || '');
@@ -1860,31 +1908,60 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                                     style={{
                                       display: 'flex',
                                       flexDirection: 'column',
-                                      gap: 5,
-                                      padding: '7px 8px',
-                                      borderRadius: 8,
-                                      background: isDone ? '#f0fdf4' : isNext ? '#eff6ff' : '#fff',
-                                      border: isDone ? '1px solid #86efac' : isNext ? '2px solid #2563eb' : '1px solid #e5e7eb'
+                                      gap: 6,
+                                      padding: '9px 10px',
+                                      borderRadius: 10,
+                                      background: isDone ? '#f0fdf4' : isNext ? '#f0f7ff' : '#fff',
+                                      border: isDone ? '1px solid #86efac' : isNext ? '1.5px solid #2563eb' : '1px solid #e2e8f0',
+                                      boxShadow: '0 1px 2px rgba(15,23,42,0.04)'
                                     }}
                                   >
                                     <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 6 }}>
                                       <div style={{ minWidth: 0, flex: 1 }}>
-                                        <span style={{ fontWeight: 800, color: isDone ? '#15803d' : 'var(--accent)', marginRight: 4 }}>{st.order}.</span>
-                                        {isNext && (
-                                          <span style={{ fontSize: 10, fontWeight: 800, padding: '1px 6px', borderRadius: 999, background: '#2563eb', color: '#fff', marginRight: 4 }}>
-                                            📍 다음 방문지
-                                          </span>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                                          <span style={{ fontSize: 12.5, fontWeight: 900, color: isDone ? '#15803d' : '#1d4ed8' }}>{st.order}.</span>
+                                          {isNext && (
+                                            <span style={{ fontSize: 10, fontWeight: 800, padding: '1px 6px', borderRadius: 999, background: '#2563eb', color: '#fff' }}>
+                                              다음
+                                            </span>
+                                          )}
+                                          {st.workType && (() => { const ts = getWorkTagStyle(st.workType); return <span style={{ fontSize: 10, fontWeight: 800, padding: '1px 5px', borderRadius: 5, background: ts.bg, color: ts.color, border: `1px solid ${ts.border}` }}>{st.workType}</span>; })()}
+                                          <strong style={{ fontSize: 13, color: '#0f172a' }}>{st.name}</strong>
+                                          {isDone && (
+                                            <span style={{ fontSize: 10, fontWeight: 800, padding: '1px 6px', borderRadius: 999, background: '#16a34a', color: '#fff' }}>
+                                              ✓ 완료
+                                            </span>
+                                          )}
+                                        </div>
+                                        {st.note && (
+                                          <div style={{ fontSize: 11.5, color: '#475569', marginTop: 3, lineHeight: 1.45 }}>
+                                            {st.note}
+                                          </div>
                                         )}
-                                        {st.workType && (() => { const ts = getWorkTagStyle(st.workType); return <span style={{ fontSize: 10, fontWeight: 800, padding: '1px 5px', borderRadius: 5, background: ts.bg, color: ts.color, border: `1px solid ${ts.border}`, marginRight: 4 }}>{st.workType}</span>; })()}
-                                        <strong>{st.name}</strong>
-                                        {isDone && (
-                                          <span style={{ marginLeft: 5, fontSize: 10, fontWeight: 800, padding: '1px 6px', borderRadius: 999, background: '#16a34a', color: '#fff' }}>
-                                            ✓ 완료 ({matchedRecs.length}건)
-                                          </span>
-                                        )}
-                                        {st.note && <span style={{ color: '#6b7280', marginLeft: 4 }}>· {st.note}</span>}
                                       </div>
-                                      <div style={{ flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                      <div style={{ flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                                        {totalCount > 1 && (
+                                          <div style={{ display: 'inline-flex', flexDirection: 'column', gap: 1, marginRight: 2 }}>
+                                            <button
+                                              type="button"
+                                              disabled={st.order <= 1}
+                                              onClick={() => moveRouteStopOrder(ev, st.order, -1)}
+                                              title="순서 위로 (즉시 저장)"
+                                              style={{ fontSize: 9, lineHeight: 1, padding: '1px 4px', borderRadius: 3, border: '1px solid #cbd5e1', background: st.order <= 1 ? '#f8fafc' : '#fff', color: st.order <= 1 ? '#cbd5e1' : '#334155', cursor: st.order <= 1 ? 'default' : 'pointer' }}
+                                            >
+                                              ▲
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={st.order >= totalCount}
+                                              onClick={() => moveRouteStopOrder(ev, st.order, 1)}
+                                              title="순서 아래로 (즉시 저장)"
+                                              style={{ fontSize: 9, lineHeight: 1, padding: '1px 4px', borderRadius: 3, border: '1px solid #cbd5e1', background: st.order >= totalCount ? '#f8fafc' : '#fff', color: st.order >= totalCount ? '#cbd5e1' : '#334155', cursor: st.order >= totalCount ? 'default' : 'pointer' }}
+                                            >
+                                              ▼
+                                            </button>
+                                          </div>
+                                        )}
                                         <button
                                           type="button"
                                           onClick={() =>
@@ -2139,14 +2216,13 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                           })()}
                           {mapLink && (
                             <div>
-                              <a
-                                href={mapLink}
-                                target="_blank"
-                                rel="noreferrer"
-                                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 700, color: 'var(--accent)', background: 'var(--accent-soft)', padding: '3px 8px', borderRadius: 6, textDecoration: 'none' }}
+                              <button
+                                type="button"
+                                onClick={() => openMapFromCalendar(mapLink, ev.id, ev.event_date)}
+                                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 700, color: 'var(--accent)', background: 'var(--accent-soft)', border: '1px solid var(--accent-border)', padding: '4px 9px', borderRadius: 7, cursor: 'pointer' }}
                               >
-                                <ExternalLink size={11} /> 지도에서 경로 열기
-                              </a>
+                                <ExternalLink size={11} /> 지도에서 경로 수정·열기
+                              </button>
                             </div>
                           )}
                         </div>
