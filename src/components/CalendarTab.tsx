@@ -12,7 +12,9 @@ import {
   Download,
   ExternalLink,
   MapPin,
+  MessageSquare,
   Pencil,
+  Phone,
   Plus,
   Repeat,
   Square,
@@ -31,6 +33,7 @@ import { extractHaramMapUrl } from './MapRouteModal';
 import { EquipmentItem, fetchEquipmentsCached } from '../lib/equipmentMatch';
 import { EquipmentPreviewBar } from './EquipmentPreviewBar';
 import { FieldReportModal, FieldTaskKind } from './FieldReportModal';
+import { SmsModal } from './SmsModal';
 
 type EventKind = '일반' | '기념일' | '중요';
 type RepeatRule = 'none' | 'weekly' | 'monthly' | 'yearly';
@@ -304,6 +307,15 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
   const [routeImportMsg, setRouteImportMsg] = useState('');
 
   const [copiedWeekly, setCopiedWeekly] = useState(false);
+  const [copiedBizKey, setCopiedBizKey] = useState<string | null>(null);
+  const [smsTarget, setSmsTarget] = useState<{
+    rawStoreName: string;
+    phone?: string;
+    altPhone?: string;
+    workType?: string;
+    note?: string;
+    defaultDay?: '오늘' | '내일';
+  } | null>(null);
   const [exportingExcel, setExportingExcel] = useState(false);
 
   useEffect(() => {
@@ -941,6 +953,59 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
     setSelected(today);
   };
 
+  const normStoreKey = (raw: string) =>
+    String(raw || '')
+      .replace(/^\s*(?:\([A-Za-z0-9가-힣,.\s-]{1,8}\)\s*)+/, '')
+      .replace(/\s*\(구\s*[,\s.][^)]*\)/g, '')
+      .replace(/[^A-Za-z0-9가-힣]/g, '')
+      .toLowerCase();
+
+  const findCompanyForStore = (storeName: string): Company | undefined => {
+    const rawNorm = String(storeName || '').replace(/\s+/g, '').toLowerCase();
+    const cleanNorm = normStoreKey(storeName);
+    if (!rawNorm && !cleanNorm) return undefined;
+    // 1. exact match
+    let hit = companies.find((c) => {
+      const cn = c.name.replace(/\s+/g, '').toLowerCase();
+      return cn === rawNorm || normStoreKey(c.name) === cleanNorm;
+    });
+    if (hit) return hit;
+    // 2. partial include match (min 2 chars)
+    if (cleanNorm.length >= 2) {
+      hit = companies.find((c) => {
+        const ck = normStoreKey(c.name);
+        return ck.length >= 2 && (ck.includes(cleanNorm) || cleanNorm.includes(ck));
+      });
+    }
+    return hit;
+  };
+
+  const fmtPhoneDisplay = (raw?: string | null) => {
+    const d = String(raw || '').replace(/[^0-9]/g, '');
+    if (!d) return '';
+    if (d.length === 11) return `${d.slice(0, 3)}-${d.slice(3, 7)}-${d.slice(7)}`;
+    if (d.length === 10 && d.startsWith('02')) return `${d.slice(0, 2)}-${d.slice(2, 6)}-${d.slice(6)}`;
+    if (d.length === 10) return `${d.slice(0, 3)}-${d.slice(3, 6)}-${d.slice(6)}`;
+    if (d.length === 9 && d.startsWith('02')) return `${d.slice(0, 2)}-${d.slice(2, 5)}-${d.slice(5)}`;
+    return String(raw || '').trim();
+  };
+
+  const fmtBizNo = (raw?: string | null) => {
+    const d = String(raw || '').replace(/[^0-9]/g, '');
+    if (d.length === 10) return `${d.slice(0, 3)}-${d.slice(3, 5)}-${d.slice(5)}`;
+    return String(raw || '').trim();
+  };
+
+  const copyBizNoInline = async (key: string, bizNo: string) => {
+    try {
+      await navigator.clipboard.writeText(bizNo);
+      setCopiedBizKey(key);
+      setTimeout(() => setCopiedBizKey((prev) => (prev === key ? null : prev)), 1400);
+    } catch {
+      // ignore
+    }
+  };
+
   const openFieldReportForStore = (storeName: string, explicitCompanyId?: string | null, workTypeHint?: string, noteHint?: string) => {
     let cid = explicitCompanyId || '';
     if (!cid && storeName) {
@@ -1464,9 +1529,15 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                                   return (rn && (rn === normSt || rn.includes(normSt) || normSt.includes(rn))) || (normSt.length >= 2 && sum.includes(normSt));
                                 });
                                 const isDone = matchedRecs.length > 0;
+                                const matchedComp = findCompanyForStore(st.name);
+                                const primaryPhone = fmtPhoneDisplay(matchedComp?.mobile || matchedComp?.tel || '');
+                                const secondaryPhone = fmtPhoneDisplay(matchedComp?.mobile && matchedComp?.tel && matchedComp.mobile !== matchedComp.tel ? matchedComp.tel : '');
+                                const bizDisplay = fmtBizNo(matchedComp?.biz_no || '');
+                                const bizKey = `${ev.id}-st-${st.order}`;
+                                const smsDay: '오늘' | '내일' = ev.event_date === today ? '오늘' : '내일';
                                 return (
-                                  <div key={`${ev.id}-st-${st.order}`} style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '5px 7px', borderRadius: 7, background: isDone ? '#f0fdf4' : '#fff', border: `1px solid ${isDone ? '#86efac' : '#e5e7eb'}` }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                                  <div key={bizKey} style={{ display: 'flex', flexDirection: 'column', gap: 5, padding: '6px 8px', borderRadius: 8, background: isDone ? '#f0fdf4' : '#fff', border: `1px solid ${isDone ? '#86efac' : '#e5e7eb'}` }}>
+                                    <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 6 }}>
                                       <div style={{ minWidth: 0, flex: 1 }}>
                                         <span style={{ fontWeight: 800, color: isDone ? '#15803d' : 'var(--accent)', marginRight: 4 }}>{st.order}.</span>
                                         {st.workType && (() => { const ts = getWorkTagStyle(st.workType); return <span style={{ fontSize: 10, fontWeight: 800, padding: '1px 5px', borderRadius: 5, background: ts.bg, color: ts.color, border: `1px solid ${ts.border}`, marginRight: 4 }}>{st.workType}</span>; })()}
@@ -1478,14 +1549,76 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                                         )}
                                         {st.note && <span style={{ color: '#6b7280', marginLeft: 4 }}>· {st.note}</span>}
                                       </div>
-                                      <button
-                                        type="button"
-                                        onClick={() => openFieldReportForStore(st.name, null, st.workType, st.note)}
-                                        style={{ flexShrink: 0, fontSize: 10, padding: '3px 7px', borderRadius: 999, background: isDone ? '#dcfce7' : '#fef08a', color: isDone ? '#166534' : '#713f12', border: `1px solid ${isDone ? '#86efac' : '#facc15'}`, fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 3 }}
-                                      >
-                                        <ClipboardList size={10} /> {isDone ? '+ 추가보고' : '현장보고'}
-                                      </button>
+                                      <div style={{ flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setSmsTarget({
+                                              rawStoreName: matchedComp?.name || st.name,
+                                              phone: primaryPhone,
+                                              altPhone: secondaryPhone,
+                                              workType: st.workType,
+                                              note: st.note,
+                                              defaultDay: smsDay
+                                            })
+                                          }
+                                          style={{ fontSize: 10, padding: '3px 7px', borderRadius: 999, background: '#eff6ff', color: '#1d4ed8', border: '1px solid #93c5fd', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                                          title="문자 초안 열기"
+                                        >
+                                          <MessageSquare size={10} /> 문자
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => openFieldReportForStore(st.name, matchedComp?.id || null, st.workType, st.note)}
+                                          style={{ fontSize: 10, padding: '3px 7px', borderRadius: 999, background: isDone ? '#dcfce7' : '#fef08a', color: isDone ? '#166534' : '#713f12', border: `1px solid ${isDone ? '#86efac' : '#facc15'}`, fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                                        >
+                                          <ClipboardList size={10} /> {isDone ? '+ 추가보고' : '현장보고'}
+                                        </button>
+                                      </div>
                                     </div>
+                                    {(primaryPhone || bizDisplay) && (
+                                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, fontSize: 11, color: '#475569', paddingLeft: 14 }}>
+                                        {primaryPhone && (
+                                          <a
+                                            href={`tel:${primaryPhone.replace(/[^0-9+]/g, '')}`}
+                                            style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: '#1d4ed8', fontWeight: 700, textDecoration: 'none' }}
+                                            title="전화 걸기"
+                                          >
+                                            <Phone size={10} /> {primaryPhone}
+                                          </a>
+                                        )}
+                                        {secondaryPhone && (
+                                          <a
+                                            href={`tel:${secondaryPhone.replace(/[^0-9+]/g, '')}`}
+                                            style={{ display: 'inline-flex', alignItems: 'center', gap: 2, color: '#64748b', textDecoration: 'none' }}
+                                          >
+                                            ({secondaryPhone})
+                                          </a>
+                                        )}
+                                        {bizDisplay && (
+                                          <button
+                                            type="button"
+                                            onClick={() => copyBizNoInline(bizKey, bizDisplay)}
+                                            style={{
+                                              display: 'inline-flex',
+                                              alignItems: 'center',
+                                              gap: 3,
+                                              fontSize: 11,
+                                              padding: '1px 6px',
+                                              borderRadius: 5,
+                                              background: copiedBizKey === bizKey ? '#dcfce7' : '#f1f5f9',
+                                              color: copiedBizKey === bizKey ? '#15803d' : '#334155',
+                                              border: '1px solid #e2e8f0',
+                                              fontWeight: 600,
+                                              cursor: 'pointer'
+                                            }}
+                                            title="사업자번호 복사"
+                                          >
+                                            <Building2 size={10} /> {copiedBizKey === bizKey ? '✓ 복사됨' : bizDisplay}
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
                                     {matchedRecs.length > 0 && (
                                       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 2, paddingTop: 4, borderTop: '1px dashed #bbf7d0' }}>
                                         {matchedRecs.map((mr) => {
@@ -1673,6 +1806,18 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
           </div>
         </div>
       </div>
+
+      {smsTarget && (
+        <SmsModal
+          rawStoreName={smsTarget.rawStoreName}
+          phone={smsTarget.phone}
+          altPhone={smsTarget.altPhone}
+          workType={smsTarget.workType}
+          note={smsTarget.note}
+          defaultDay={smsTarget.defaultDay}
+          onClose={() => setSmsTarget(null)}
+        />
+      )}
 
       {fieldReportInit && (
         <FieldReportModal

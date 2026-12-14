@@ -1201,6 +1201,18 @@
           </div>
         </div>
 
+        <div style="background:rgba(15,23,42,0.45); border:1px solid var(--border); border-radius:8px; padding:7px 8px;">
+          <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:5px;">
+            <span class="small-muted" style="font-weight:700; color:#cbd5e1;">★ 내 저장 템플릿 (일정과 자동 공유)</span>
+            <button type="button" id="toggleSaveCustomTplBtn" style="font-size:11px; padding:2px 7px; border-radius:999px;">+ 현재 문구 저장</button>
+          </div>
+          <div id="saveCustomTplBox" style="display:none; gap:5px; margin-bottom:6px;">
+            <input type="text" id="newCustomTplNameInput" placeholder="템플릿 이름 (예: 도착 10분전)" style="flex:1; font-size:11px; padding:4px 7px;" />
+            <button type="button" id="confirmSaveCustomTplBtn" class="btn-office" style="font-size:11px; padding:4px 9px;">저장</button>
+          </div>
+          <div class="sms-preset-group" id="customSmsTemplateList"></div>
+        </div>
+
         <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:flex-start;">
           <div>
             <div class="small-muted" style="margin-bottom:4px;">2) 방문 날짜</div>
@@ -1365,18 +1377,27 @@
 
     async function fetchEquipmentsFromSideNoteSupabase() {
       if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return;
-      const session = getSideNoteSession();
+      let session = getSideNoteSession();
       if (!session || !session.access_token) return;
+      const doFetch = (token) => fetch(
+        `${SUPABASE_URL}/rest/v1/equipments?select=id,model_code,aliases,category,van_maker,spec_memo,photos&order=model_code.asc`,
+        { headers: { 'apikey': SUPABASE_ANON_KEY, 'Authorization': `Bearer ${token}` } }
+      );
       try {
-        const res = await fetch(
-          `${SUPABASE_URL}/rest/v1/equipments?select=id,model_code,aliases,category,van_maker,spec_memo,photos&order=model_code.asc`,
-          {
-            headers: {
-              'apikey': SUPABASE_ANON_KEY,
-              'Authorization': `Bearer ${session.access_token}`
+        let res = await doFetch(session.access_token);
+        if (res.status === 401 && session.refresh_token) {
+          const rf = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
+            method: 'POST',
+            headers: { 'apikey': SUPABASE_ANON_KEY, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ refresh_token: session.refresh_token })
+          });
+          if (rf.ok) {
+            const nextSess = await rf.json();
+            if (nextSess && nextSess.access_token) {
+              res = await doFetch(nextSess.access_token);
             }
           }
-        );
+        }
         if (!res.ok) return;
         const rows = await res.json();
         if (Array.isArray(rows)) {
@@ -4355,10 +4376,88 @@
       return smsModalState.timeMode || '오후 중';
     }
 
+    const CUSTOM_SMS_TPL_KEY = 'sidenote_custom_sms_templates_v1';
+    function loadCustomSmsTpls() {
+      try {
+        const arr = JSON.parse(localStorage.getItem(CUSTOM_SMS_TPL_KEY) || '[]');
+        return Array.isArray(arr) ? arr.filter(x => x && x.name && x.body) : [];
+      } catch (e) { return []; }
+    }
+    function saveCustomSmsTpls(list) {
+      try { localStorage.setItem(CUSTOM_SMS_TPL_KEY, JSON.stringify(list)); } catch (e) {}
+    }
+    async function getValidSupabaseToken() {
+      if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return null;
+      const session = getSideNoteSession();
+      if (!session || !session.access_token) return null;
+      return session;
+    }
+    async function supabaseAuthedFetch(path, options = {}) {
+      const session = await getValidSupabaseToken();
+      if (!session) return null;
+      const run = (tok) => fetch(`${SUPABASE_URL}${path}`, {
+        ...options,
+        headers: {
+          'apikey': SUPABASE_ANON_KEY,
+          'Authorization': `Bearer ${tok}`,
+          ...(options.headers || {})
+        }
+      });
+      let res = await run(session.access_token);
+      if (res.status === 401 && session.refresh_token) {
+        const rf = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
+          method: 'POST',
+          headers: { 'apikey': SUPABASE_ANON_KEY, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refresh_token: session.refresh_token })
+        });
+        if (rf.ok) {
+          const nextSess = await rf.json();
+          if (nextSess && nextSess.access_token) res = await run(nextSess.access_token);
+        }
+      }
+      return res;
+    }
+    async function syncCustomSmsTplsFromDb() {
+      try {
+        const res = await supabaseAuthedFetch('/rest/v1/sms_templates?select=id,name,body&order=sort_order.asc,created_at.asc');
+        if (!res || !res.ok) return;
+        const rows = await res.json();
+        if (Array.isArray(rows)) {
+          saveCustomSmsTpls(rows);
+          renderCustomSmsTemplates();
+        }
+      } catch (e) {}
+    }
+    function renderCustomSmsTemplates() {
+      const box = document.getElementById('customSmsTemplateList');
+      if (!box) return;
+      const list = loadCustomSmsTpls();
+      if (!list.length) {
+        box.innerHTML = '<span class="small-muted">저장된 템플릿 없음 — 아래 문구 수정 후 [+ 현재 문구 저장]</span>';
+        return;
+      }
+      box.innerHTML = list.map(t => {
+        const isAct = smsModalState.customTplId === t.id;
+        return `<span style="display:inline-flex; align-items:center; gap:3px; border-radius:999px; padding:2px 6px 2px 9px; font-size:11px; background:${isAct ? '#0f766e' : 'rgba(255,255,255,0.08)'}; border:1px solid ${isAct ? '#14b8a6' : 'var(--border)'}; color:#f8fafc;">
+          <button type="button" data-custom-tpl="${escapeHtml(t.id)}" style="background:none; border:none; padding:0; color:inherit; font-size:11px; font-weight:${isAct ? '700' : '500'}; cursor:pointer;">${escapeHtml(t.name)}</button>
+          <button type="button" data-del-custom-tpl="${escapeHtml(t.id)}" title="삭제" style="background:none; border:none; padding:0 2px; color:#94a3b8; font-size:11px; cursor:pointer;">✕</button>
+        </span>`;
+      }).join('');
+    }
+
     function buildDefaultSmsText() {
       const name = (smsModalState.storeName || '').trim() || '가맹점';
       const day = smsModalState.dayWord || '내일';
       const time = getActiveTimeWord();
+      if (smsModalState.customTplId) {
+        const found = loadCustomSmsTpls().find(x => x.id === smsModalState.customTplId);
+        if (found) {
+          return String(found.body)
+            .replace(/\{상호\}/g, name)
+            .replace(/\{날짜\}/g, day)
+            .replace(/\{시간\}/g, time);
+        }
+      }
       const tplKey = smsModalState.tplKey;
 
       if (tplKey === '폐업회수') {
@@ -4403,8 +4502,9 @@
 
     function syncSmsModalControls() {
       document.querySelectorAll('#smsTemplateButtons button').forEach(btn => {
-        btn.classList.toggle('active', btn.dataset.tpl === smsModalState.tplKey);
+        btn.classList.toggle('active', !smsModalState.customTplId && btn.dataset.tpl === smsModalState.tplKey);
       });
+      renderCustomSmsTemplates();
       document.querySelectorAll('#smsDayButtons button').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.day === smsModalState.dayWord);
       });
@@ -4430,6 +4530,8 @@
       const id = decodeURIComponent(encodedId);
       const m = allMerchants.find(x => x.id === id);
       if (!m) return;
+      smsModalState.customTplId = null;
+      syncCustomSmsTplsFromDb();
 
       const c = visitConstraints[m.id];
       const wt = (c && c.workType && ['폐업회수', '추가설치', '신규설치', 'AS'].includes(c.workType))
@@ -4488,8 +4590,67 @@
     document.getElementById('smsTemplateButtons').addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-tpl]');
       if (!btn) return;
+      smsModalState.customTplId = null;
       smsModalState.tplKey = btn.dataset.tpl;
       refreshSmsBodyFromState();
+    });
+
+    // ★ 내 저장 템플릿 선택/삭제/저장 (Supabase DB 동기화)
+    document.getElementById('customSmsTemplateList').addEventListener('click', async (e) => {
+      const delBtn = e.target.closest('button[data-del-custom-tpl]');
+      if (delBtn) {
+        const id = delBtn.dataset.delCustomTpl;
+        const next = loadCustomSmsTpls().filter(x => x.id !== id);
+        saveCustomSmsTpls(next);
+        if (smsModalState.customTplId === id) smsModalState.customTplId = null;
+        renderCustomSmsTemplates();
+        try { await supabaseAuthedFetch(`/rest/v1/sms_templates?id=eq.${encodeURIComponent(id)}`, { method: 'DELETE' }); } catch (err) {}
+        showToast('템플릿을 삭제했습니다.');
+        return;
+      }
+      const selBtn = e.target.closest('button[data-custom-tpl]');
+      if (selBtn) {
+        smsModalState.customTplId = selBtn.dataset.customTpl;
+        refreshSmsBodyFromState();
+      }
+    });
+
+    document.getElementById('toggleSaveCustomTplBtn').addEventListener('click', () => {
+      const box = document.getElementById('saveCustomTplBox');
+      const isOpen = box.style.display === 'flex';
+      box.style.display = isOpen ? 'none' : 'flex';
+      if (!isOpen) document.getElementById('newCustomTplNameInput').focus();
+    });
+
+    document.getElementById('confirmSaveCustomTplBtn').addEventListener('click', async () => {
+      const name = document.getElementById('newCustomTplNameInput').value.trim();
+      const body = document.getElementById('smsBodyTextarea').value.trim();
+      if (!name) { showToast('템플릿 이름을 입력해 주세요.'); return; }
+      if (!body) { showToast('저장할 문자 내용을 입력해 주세요.'); return; }
+      const curStore = (smsModalState.storeName || '').trim();
+      const reusable = curStore ? body.split(curStore).join('{상호}') : body;
+      let savedRow = null;
+      try {
+        const res = await supabaseAuthedFetch('/rest/v1/sms_templates?on_conflict=name', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Prefer': 'resolution=merge-duplicates,return=representation' },
+          body: JSON.stringify({ name, body: reusable, updated_at: new Date().toISOString() })
+        });
+        if (res && res.ok) {
+          const arr = await res.json();
+          if (Array.isArray(arr) && arr[0]) savedRow = arr[0];
+        }
+      } catch (err) {}
+      const list = loadCustomSmsTpls();
+      const existing = list.find(x => x.name === name);
+      const finalRow = savedRow || { id: existing ? existing.id : ('local_' + Date.now()), name, body: reusable };
+      const next = existing ? list.map(x => x.name === name ? finalRow : x) : [...list, finalRow];
+      saveCustomSmsTpls(next);
+      smsModalState.customTplId = finalRow.id;
+      document.getElementById('newCustomTplNameInput').value = '';
+      document.getElementById('saveCustomTplBox').style.display = 'none';
+      renderCustomSmsTemplates();
+      showToast(savedRow ? `템플릿 "${name}" DB 저장 완료!` : `템플릿 "${name}" 저장 완료!`);
     });
 
     // 2) 내일 / 오늘 선택
