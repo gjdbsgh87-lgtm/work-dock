@@ -1266,6 +1266,16 @@
           <div class="small-muted" style="margin-bottom:4px;">4) 문자 내용 확인 및 수정 (자동 발송되지 않습니다)</div>
           <textarea id="smsBodyTextarea" class="sms-textarea"></textarea>
         </div>
+
+        <div style="display:flex; align-items:center; gap:8px; padding:7px 9px; border-radius:9px; background:rgba(15,23,42,0.5); border:1px solid var(--border);">
+          <img src="/haram-business-card.jpg" alt="하람아이앤씨 명함" style="width:54px; height:32px; object-fit:cover; border-radius:4px; border:1px solid var(--border); flex-shrink:0;" />
+          <div style="flex:1; min-width:0;">
+            <div style="font-size:11px; font-weight:700; color:#f8fafc;">하람아이앤씨 명함</div>
+            <div style="font-size:10px; color:var(--muted);">복사 후 문자창에 바로 붙여넣기</div>
+          </div>
+          <button type="button" id="copyMapCardBtn" style="font-size:11px; padding:4px 8px; font-weight:700;">🪪 명함 복사</button>
+          <button type="button" id="shareMapCardBtn" style="font-size:11px; padding:4px 7px;">📤 공유</button>
+        </div>
       </div>
       <div class="sms-modal-foot">
         <button type="button" id="copySmsTextBtn" style="flex:1; padding:8px;">📋 문구 복사</button>
@@ -3545,6 +3555,107 @@
       showToast('최적 경로 계산이 완료되었습니다.');
     }
 
+    // 출발시간 / 매장당 작업시간 / 점심 60분 자동배치 설정 (localStorage 저장)
+    const ROUTE_TIME_KEY = 'sidenote_map_route_time_v1';
+    function loadRouteTimePrefs() {
+      try {
+        const raw = JSON.parse(localStorage.getItem(ROUTE_TIME_KEY) || '{}');
+        return {
+          departTime: typeof raw.departTime === 'string' && /^\d{2}:\d{2}$/.test(raw.departTime) ? raw.departTime : '09:30',
+          stayMin: Number(raw.stayMin) > 0 ? Number(raw.stayMin) : 30,
+          autoLunch: raw.autoLunch !== false
+        };
+      } catch {
+        return { departTime: '09:30', stayMin: 30, autoLunch: true };
+      }
+    }
+    let routeTimePrefs = loadRouteTimePrefs();
+    function saveRouteTimePrefs() {
+      try { localStorage.setItem(ROUTE_TIME_KEY, JSON.stringify(routeTimePrefs)); } catch (e) {}
+    }
+
+    function parseHHMM(str) {
+      const m = String(str || '09:30').match(/^(\d{1,2}):(\d{2})$/);
+      if (!m) return 9 * 60 + 30;
+      return Math.min(23, Math.max(0, Number(m[1]))) * 60 + Math.min(59, Math.max(0, Number(m[2])));
+    }
+    function fmtHHMM(totalMin) {
+      const wrap = ((Math.round(totalMin) % 1440) + 1440) % 1440;
+      const h = Math.floor(wrap / 60);
+      const m = wrap % 60;
+      return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    }
+
+    function computeRouteSchedule(routeState, prefs) {
+      if (!routeState || !Array.isArray(routeState.ordered)) return null;
+      const p = prefs || routeTimePrefs;
+      const departMin = parseHHMM(p.departTime);
+      const stayMin = Number(p.stayMin) || 30;
+      const autoLunch = !!p.autoLunch;
+      const legs = routeState.legs || [];
+      const stops = [];
+      let cur = departMin;
+      let lunchInserted = false;
+      let lunchSlot = null; // { beforeIndex, startMin, endMin, startStr, endStr, afterStoreName }
+
+      for (let i = 0; i < routeState.ordered.length; i++) {
+        const legDur = (legs[i] && Number(legs[i].durationMin)) || 0;
+        // 이전 매장을 마친 시점이 11:30 이후거나, 이번 매장 도착이 12:15를 넘기면 이동 전(또는 직전)에 점심 60분 배치
+        if (autoLunch && !lunchInserted && i > 0 && (cur >= 11 * 60 + 30 || cur + legDur >= 12 * 60 + 15)) {
+          const lStart = cur;
+          const lEnd = cur + 60;
+          lunchSlot = {
+            beforeIndex: i,
+            startMin: lStart,
+            endMin: lEnd,
+            startStr: fmtHHMM(lStart),
+            endStr: fmtHHMM(lEnd),
+            afterStoreName: cleanStoreNameForSms(routeState.ordered[i - 1].name)
+          };
+          cur = lEnd;
+          lunchInserted = true;
+        }
+        const arriveMin = cur + legDur;
+        // 첫 매장 자체가 12:00~13:00 사이 도착이고 아직 점심이 안 들어갔으면 첫 매장 작업 후 점심 판단은 다음 루프에서 처리됨
+        const leaveMin = arriveMin + stayMin;
+        const period = arriveMin < 12 * 60 ? '오전' : '오후';
+        stops.push({
+          index: i,
+          arriveMin,
+          leaveMin,
+          arriveStr: fmtHHMM(arriveMin),
+          leaveStr: fmtHHMM(leaveMin),
+          period,
+          legDur
+        });
+        cur = leaveMin;
+      }
+
+      const returnLeg = legs[routeState.ordered.length];
+      const returnDur = (returnLeg && Number(returnLeg.durationMin)) || 0;
+      const returnMin = cur + returnDur;
+
+      return {
+        departMin,
+        departStr: fmtHHMM(departMin),
+        stayMin,
+        autoLunch,
+        stops,
+        lunchSlot,
+        returnMin,
+        returnStr: fmtHHMM(returnMin),
+        totalElapsedMin: returnMin - departMin
+      };
+    }
+
+    window.updateRouteTimePref = function(key, val) {
+      if (key === 'departTime') routeTimePrefs.departTime = val || '09:30';
+      if (key === 'stayMin') routeTimePrefs.stayMin = Number(val) || 30;
+      if (key === 'autoLunch') routeTimePrefs.autoLunch = !!val;
+      saveRouteTimePrefs();
+      renderRouteSummaryCard();
+    };
+
     function renderRouteSummaryCard() {
       const area = document.getElementById('routeResultArea');
       if (!lastRouteState) {
@@ -3555,10 +3666,15 @@
       const fallbackNote = lastRouteState.usedFallback ? ' · 직선 대체' : '';
       const legs = lastRouteState.legs || [];
       const totalN = lastRouteState.ordered.length;
+      const sched = computeRouteSchedule(lastRouteState, routeTimePrefs);
 
       const listHtml = lastRouteState.ordered.map((m, i) => {
         const leg = legs[i];
         const st = getLegStyle(i, totalN);
+        const eta = sched && sched.stops[i];
+        const lunchBannerHtml = (sched && sched.lunchSlot && sched.lunchSlot.beforeIndex === i)
+          ? `<li style="list-style:none; margin:4px 0; padding:6px 9px; border-radius:8px; background:rgba(245,158,11,0.16); border:1px dashed rgba(245,158,11,0.65); color:#fde68a; font-size:11px; font-weight:700;">🍽️ 점심 추천 구간: ${sched.lunchSlot.startStr} ~ ${sched.lunchSlot.endStr} (60분 · ${escapeHtml(sched.lunchSlot.afterStoreName)} 근처)</li>`
+          : '';
         const legHtml = leg
           ? `<li class="route-leg-row" style="color:${st.color};"><span class="leg-line-sample" style="border-top-color:${st.color}; border-top-style:${st.dashed ? 'dashed' : 'solid'};"></span>↓ ${leg.distanceKm.toFixed(1)}km · 약 ${leg.durationMin}분</li>`
           : '';
@@ -3566,16 +3682,24 @@
         const encId = encodeURIComponent(m.id);
         const isFixed = c.fixedOrder != null;
         const wtBadge = c.workType ? buildWorkBadgeHtml(c.workType) : '';
+        const etaBadgeHtml = eta
+          ? `<div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin-top:3px; font-size:11px;">
+               <span style="padding:1px 6px; border-radius:999px; font-weight:800; font-size:10px; background:${eta.period === '오전' ? 'rgba(56,189,248,0.2)' : 'rgba(251,146,60,0.2)'}; color:${eta.period === '오전' ? '#7dd3fc' : '#fdba74'}; border:1px solid ${eta.period === '오전' ? 'rgba(56,189,248,0.45)' : 'rgba(251,146,60,0.45)'};">${eta.period}</span>
+               <span style="color:#e2e8f0; font-weight:700;">⏰ ${eta.arriveStr} 도착 ~ ${eta.leaveStr} 출발</span>
+             </div>`
+          : '';
         const storeNoteHtml = (c.timeNote && c.timeNote.trim())
           ? `<div class="step-store-note">📌 ${escapeHtml(c.timeNote.trim())}${buildEquipChipsHtml(c.timeNote)}</div>`
           : '';
 
         return `
+          ${lunchBannerHtml}
           ${legHtml}
           <li onclick="window.focusMerchant('${encId}')">
             <div class="step-row-top">
               <div style="min-width:0; flex:1;">
                 <span class="step-num-pill" style="background:${st.color}; color:${st.textColor};">${i + 1}</span>${wtBadge}<b>${escapeHtml(m.name)}</b>
+                ${etaBadgeHtml}
               </div>
               <select class="order-select ${isFixed ? 'fixed' : ''}" onclick="event.stopPropagation()" onchange="window.setFixedOrder('${encId}', this.value, true)" title="순번 고정 후 즉시 재계산">
                 ${buildOrderOptionsHtml(totalN, c.fixedOrder)}
@@ -3608,7 +3732,7 @@
       const returnHtml = `
         ${returnLeg ? `<li class="route-leg-row" style="color:${retStyle.color};"><span class="leg-line-sample" style="border-top-color:${retStyle.color}; border-top-style:dashed;"></span>↓ ${returnLeg.distanceKm.toFixed(1)}km · 약 ${returnLeg.durationMin}분</li>` : ''}
         <li class="route-return-row" style="border-color:${retStyle.color};">
-          🏁 복귀: ${escapeHtml(origin.address || '출발지')}
+          🏁 복귀: ${escapeHtml(origin.address || '출발지')}${sched ? ` <b style="color:#93c5fd; margin-left:4px;">(예상 ${sched.returnStr})</b>` : ''}
         </li>
       `;
 
@@ -3622,15 +3746,29 @@
             </div>
           </div>
           <div class="route-stats">
-            왕복 총 <b>${lastRouteState.distanceKm.toFixed(1)} km</b> · 약 <b>${lastRouteState.durationMin}분</b>${fallbackNote}
+            왕복 총 <b>${lastRouteState.distanceKm.toFixed(1)} km</b> · 이동 약 <b>${lastRouteState.durationMin}분</b>${sched ? ` · 복귀 예상 <b>${sched.returnStr}</b>` : ''}${fallbackNote}
           </div>
-          <div style="display:flex; gap:4px; align-items:center; flex-wrap:wrap; margin-bottom:8px; padding:6px; background:rgba(37,99,235,0.12); border:1px solid rgba(59,130,246,0.3); border-radius:6px;">
-            <input type="date" id="calTargetDate" value="${new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10)}" style="font-size:11px; padding:3px 5px; width:118px; flex:none;" />
-            <select id="calSaveMode" style="font-size:11px; padding:3px 5px; flex:1; min-width:110px;">
-              <option value="single" selected>일정 1건으로 등록 (기본)</option>
-              <option value="split">업체별 기록 각각 등록</option>
-            </select>
-            <button onclick="window.sendRouteToSideNoteCalendar()" class="btn-accent" style="font-size:11px; padding:4px 8px; white-space:nowrap;">📅 일정 등록</button>
+          <div style="display:flex; flex-direction:column; gap:5px; margin-bottom:8px; padding:7px; background:rgba(37,99,235,0.12); border:1px solid rgba(59,130,246,0.3); border-radius:7px;">
+            <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
+              <span style="font-size:11px; color:#cbd5e1; font-weight:700;">🕘 출발</span>
+              <input type="time" id="routeDepartTime" value="${routeTimePrefs.departTime}" onchange="window.updateRouteTimePref('departTime', this.value)" style="font-size:11px; padding:2px 5px; width:96px; flex:none;" title="출발 시간" />
+              <span style="font-size:11px; color:#cbd5e1; font-weight:700;">작업</span>
+              <select id="routeStayMin" onchange="window.updateRouteTimePref('stayMin', this.value)" style="font-size:11px; padding:2px 5px; width:76px; flex:none;" title="매장당 예상 체류시간">
+                ${[15, 20, 30, 45, 60].map(v => `<option value="${v}" ${routeTimePrefs.stayMin === v ? 'selected' : ''}>${v}분/곳</option>`).join('')}
+              </select>
+              <label style="display:inline-flex; align-items:center; gap:3px; font-size:11px; color:#fde68a; font-weight:700; cursor:pointer; margin-left:auto;">
+                <input type="checkbox" id="routeLunchToggle" ${routeTimePrefs.autoLunch ? 'checked' : ''} onchange="window.updateRouteTimePref('autoLunch', this.checked)" style="width:auto; margin:0;" />
+                🍽️ 점심60분
+              </label>
+            </div>
+            <div style="display:flex; gap:4px; align-items:center; flex-wrap:wrap;">
+              <input type="date" id="calTargetDate" value="${new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10)}" style="font-size:11px; padding:3px 5px; width:118px; flex:none;" />
+              <select id="calSaveMode" style="font-size:11px; padding:3px 5px; flex:1; min-width:110px;">
+                <option value="single" selected>일정 1건으로 등록 (기본)</option>
+                <option value="split">업체별 기록 각각 등록</option>
+              </select>
+              <button onclick="window.sendRouteToSideNoteCalendar()" class="btn-accent" style="font-size:11px; padding:4px 8px; white-space:nowrap;">📅 일정 등록</button>
+            </div>
           </div>
           ${routeMemo.trim() ? `<div class="route-memo-box">📝 ${escapeHtml(routeMemo.trim())}</div>` : ''}
           <ul class="route-steps">${listHtml}${returnHtml}</ul>
@@ -3808,13 +3946,22 @@
       try {
         if (saveMode === 'single') {
           const title = `[방문 경로] ${firstName}${suffix} (왕복 ${lastRouteState.distanceKm.toFixed(1)}km · 약 ${lastRouteState.durationMin}분)`;
+          const sched = computeRouteSchedule(lastRouteState, routeTimePrefs);
           const memoLines = [];
+          if (sched) {
+            const lunchSummary = sched.lunchSlot ? ` · 🍽️ 점심 ${sched.lunchSlot.startStr}~${sched.lunchSlot.endStr}` : '';
+            memoLines.push(`🕘 출발 ${sched.departStr} · 예상 복귀 ${sched.returnStr} (작업 ${sched.stayMin}분/곳${lunchSummary})`);
+          }
           if (routeMemo.trim()) memoLines.push(`📝 ${routeMemo.trim()}`);
           ordered.forEach((m, i) => {
             const c = getConstraint(m.id);
             const wt = c.workType ? `[${c.workType}] ` : '';
-            const note = (c.timeNote || '').trim() ? ` - ${c.timeNote.trim()}` : '';
-            memoLines.push(`${i + 1}. ${wt}${cleanStoreNameForSms(m.name)}${note}`);
+            const eta = sched && sched.stops[i];
+            const etaTag = eta ? `⏰ ${eta.arriveStr}~${eta.leaveStr} (${eta.period})` : '';
+            const rawNote = (c.timeNote || '').trim();
+            const combinedNote = [etaTag, rawNote].filter(Boolean).join(' / ');
+            const notePart = combinedNote ? ` - ${combinedNote}` : '';
+            memoLines.push(`${i + 1}. ${wt}${cleanStoreNameForSms(m.name)}${notePart}`);
           });
           memoLines.push(`🗺️ ${shareUrl}`);
 
@@ -4595,13 +4742,28 @@
         : '기본';
       const cleanedName = cleanStoreNameForSms(m.name);
 
+      let autoTimeMode = '오후 중';
+      let autoSpecific = '11시경';
+      if (lastRouteState && Array.isArray(lastRouteState.ordered)) {
+        const idx = lastRouteState.ordered.findIndex(x => x.id === m.id);
+        if (idx >= 0) {
+          const sched = computeRouteSchedule(lastRouteState, routeTimePrefs);
+          const eta = sched && sched.stops[idx];
+          if (eta) {
+            autoTimeMode = eta.period === '오전' ? '오전 중' : '오후 중';
+            const h = Math.floor(eta.arriveMin / 60);
+            const min = eta.arriveMin % 60;
+            autoSpecific = min >= 20 && min <= 40 ? `${h}시 30분경` : `${min > 40 ? h + 1 : h}시경`;
+          }
+        }
+      }
       smsModalState = {
         rawStoreName: m.name,
         storeName: cleanedName,
         tplKey: wt,
         dayWord: '내일',
-        timeMode: '오후 중',
-        specificTime: '11시경'
+        timeMode: autoTimeMode,
+        specificTime: autoSpecific
       };
 
       document.getElementById('smsModalTitle').textContent = `💬 문자 초안 · ${cleanedName}`;
@@ -4754,6 +4916,49 @@
       smsModalState.timeMode = '특정시간';
       smsModalState.specificTime = e.target.value;
       refreshSmsBodyFromState();
+    });
+
+    // 하람아이앤씨 명함 이미지 복사 & 공유
+    document.getElementById('copyMapCardBtn').addEventListener('click', async () => {
+      try {
+        const res = await fetch('/haram-business-card.jpg');
+        const jpgBlob = await res.blob();
+        const pngBlob = await new Promise((resolve, reject) => {
+          const img = new Image();
+          const url = URL.createObjectURL(jpgBlob);
+          img.onload = () => {
+            const c = document.createElement('canvas');
+            c.width = img.naturalWidth || img.width;
+            c.height = img.naturalHeight || img.height;
+            c.getContext('2d').drawImage(img, 0, 0);
+            c.toBlob((b) => { URL.revokeObjectURL(url); b ? resolve(b) : reject(new Error('png fail')); }, 'image/png');
+          };
+          img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('img fail')); };
+          img.src = url;
+        });
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+        showToast('🪪 명함 이미지가 복사되었습니다! 문자창에 붙여넣기 하세요.');
+      } catch (e) {
+        const a = document.createElement('a');
+        a.href = '/haram-business-card.jpg';
+        a.download = '하람아이앤씨_명함.jpg';
+        a.click();
+        showToast('명함 이미지를 저장했습니다. 문자창에서 첨부해 주세요.');
+      }
+    });
+
+    document.getElementById('shareMapCardBtn').addEventListener('click', async () => {
+      try {
+        const res = await fetch('/haram-business-card.jpg');
+        const blob = await res.blob();
+        const file = new File([blob], '하람아이앤씨_명함.jpg', { type: 'image/jpeg' });
+        const body = document.getElementById('smsBodyTextarea').value || '';
+        if (navigator.share && (!navigator.canShare || navigator.canShare({ files: [file] }))) {
+          await navigator.share({ title: '하람아이앤씨 방문 안내', text: body, files: [file] });
+        } else {
+          document.getElementById('copyMapCardBtn').click();
+        }
+      } catch (e) {}
     });
 
     document.getElementById('copySmsTextBtn').addEventListener('click', async () => {

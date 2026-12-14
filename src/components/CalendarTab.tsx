@@ -5,8 +5,10 @@ import {
   Camera,
   Check,
   CheckSquare,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   ClipboardList,
   Copy,
   Download,
@@ -18,7 +20,9 @@ import {
   Plus,
   Repeat,
   Square,
+  Package,
   Trash2,
+  Wrench,
   X
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
@@ -33,7 +37,7 @@ import { extractHaramMapUrl } from './MapRouteModal';
 import { EquipmentItem, fetchEquipmentsCached } from '../lib/equipmentMatch';
 import { EquipmentPreviewBar } from './EquipmentPreviewBar';
 import { FieldReportModal, FieldTaskKind } from './FieldReportModal';
-import { SmsModal } from './SmsModal';
+import { SmsModal, SmsQueueItem } from './SmsModal';
 
 type EventKind = '일반' | '기념일' | '중요';
 type RepeatRule = 'none' | 'weekly' | 'monthly' | 'yearly';
@@ -63,7 +67,20 @@ type WorkRecord = {
   companies?: { name: string; mobile?: string | null; tel?: string | null } | null;
 };
 
-type Company = { id: string; name: string; biz_no?: string; owner_name?: string | null; address?: string | null; mobile?: string | null; tel?: string | null; lat?: number | null; lng?: number | null; van?: string | null };
+type Company = {
+  id: string;
+  name: string;
+  biz_no?: string;
+  owner_name?: string | null;
+  address?: string | null;
+  mobile?: string | null;
+  tel?: string | null;
+  lat?: number | null;
+  lng?: number | null;
+  van?: string | null;
+  installed_equipments?: { name: string; category?: string; qty?: number; old?: boolean; contract?: string }[];
+  support_history?: { date?: string; orderNo?: string; type?: string; status?: string; regUser?: string; charger?: string; summary?: string }[];
+};
 type CachedDailyWeather = { date: string; code: number; tMin: number; tMax: number; windMax: number; precipProb: number };
 
 type ParsedRouteStop = {
@@ -309,6 +326,9 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
   const [copiedWeekly, setCopiedWeekly] = useState(false);
   const [copiedBizKey, setCopiedBizKey] = useState<string | null>(null);
   const [copiedAddrKey, setCopiedAddrKey] = useState<string | null>(null);
+  const [expandedStopInfo, setExpandedStopInfo] = useState<Record<string, boolean>>({});
+  const [prepChecked, setPrepChecked] = useState<Record<string, boolean>>({});
+  const [copiedPrepEvId, setCopiedPrepEvId] = useState<string | null>(null);
   const [smsTarget, setSmsTarget] = useState<{
     rawStoreName: string;
     phone?: string;
@@ -317,6 +337,8 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
     note?: string;
     defaultDay?: string;
     eventDate?: string;
+    queue?: SmsQueueItem[];
+    initialQueueIndex?: number;
   } | null>(null);
   const [exportingExcel, setExportingExcel] = useState(false);
 
@@ -334,7 +356,7 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
   const loadCompanies = async () => {
     try {
       if (!navigator.onLine) throw new Error('offline');
-      const data = await fetchAllRows<Company>('companies', 'id, name, biz_no, owner_name, address, mobile, tel, lat, lng, van', 'name', true);
+      const data = await fetchAllRows<Company>('companies', 'id, name, biz_no, owner_name, address, mobile, tel, lat, lng, van, installed_equipments, support_history', 'name', true);
       saveReadCache('companies_lite', data);
       setCompanies(data);
     } catch {
@@ -1045,6 +1067,64 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
     return null;
   };
 
+  const buildPrepChecklist = (stopsList: ParsedRouteStop[]) => {
+    const counts = new Map<string, number>();
+    const addCount = (label: string) => counts.set(label, (counts.get(label) || 0) + 1);
+    const EQUIP_PATTERNS: [RegExp, string][] = [
+      [/네이버\s*커넥트|npay\s*connect/i, '네이버 커넥트'],
+      [/토스\s*프론트|토스\s*2|toss\s*front|toss\s*2/i, '토스 프론트/토스2'],
+      [/토스\s*터미널/i, '토스 터미널'],
+      [/멀티\s*패드/i, '멀티패드'],
+      [/서명\s*패드/i, '서명패드'],
+      [/NC-?8000/i, 'NC-8000'],
+      [/NC-?7000/i, 'NC-7000'],
+      [/NC-?5000/i, 'NC-5000'],
+      [/K-?2000/i, 'K-2000'],
+      [/K-?1000/i, 'K-1000'],
+      [/JT-?2000/i, 'JT-2000'],
+      [/KIS-?1421|KIS-?1000/i, 'KIS 단말기'],
+      [/키오스크/i, '키오스크'],
+      [/영수증\s*프린터|주방\s*프린터/i, '프린터'],
+      [/무선\s*단말기/i, '무선단말기'],
+    ];
+    const DOC_PATTERNS: [RegExp, string][] = [
+      [/신분증/, '신분증 촬영'],
+      [/매장\s*내[·.,\s]*외부\s*사진|내외부\s*사진/, '매장 내·외부사진'],
+      [/사업자\s*등록증/, '사업자등록증'],
+      [/통장\s*사본/, '통장사본'],
+    ];
+    for (const st of stopsList) {
+      const fullNote = st.note || '';
+      // 괄호 안 기존 사용 장비 설명("(포스, NC-8000 사용중)" 등)은 신규 출고 품목 집계에서 제외
+      const targetPart = fullNote.replace(/\([^)]*\)/g, ' ');
+      for (const [re, label] of EQUIP_PATTERNS) {
+        if (re.test(targetPart)) addCount(label);
+      }
+      if (/회수|폐업|철거/.test(st.workType || '') || /회수/.test(targetPart)) {
+        addCount('장비 회수 확인');
+      }
+      for (const [re, label] of DOC_PATTERNS) {
+        if (re.test(fullNote)) addCount(label);
+      }
+    }
+    return Array.from(counts.entries()).map(([label, count]) => ({ label, count }));
+  };
+
+  const copyPrepChecklist = async (evId: string, dateStr: string, items: { label: string; count: number }[]) => {
+    if (items.length === 0) return;
+    const lines = [`[${dateStr} 출발 전 준비물 체크리스트]`];
+    for (const it of items) {
+      lines.push(`☐ ${it.label} ×${it.count}`);
+    }
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopiedPrepEvId(evId);
+      setTimeout(() => setCopiedPrepEvId((prev) => (prev === evId ? null : prev)), 1500);
+    } catch {
+      // ignore
+    }
+  };
+
   const openFieldReportForStore = (storeName: string, explicitCompanyId?: string | null, workTypeHint?: string, noteHint?: string) => {
     let cid = explicitCompanyId || '';
     if (!cid && storeName) {
@@ -1558,27 +1638,144 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                       return (
                         <div style={{ marginLeft: 20, marginTop: 4, padding: '6px 8px', borderRadius: 7, background: '#f9fafb', fontSize: 11, color: '#374151', whiteSpace: 'pre-wrap', lineHeight: 1.45, wordBreak: 'break-word', display: 'flex', flexDirection: 'column', gap: 5 }}>
                           {nonStopLines && <div>{nonStopLines}</div>}
-                          {stops.length > 0 && (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                              {stops.map((st) => {
-                                const normSt = st.name.replace(/\s+/g, '').toLowerCase();
-                                const matchedRecs = selectedRecords.filter((rec) => {
-                                  const rn = (rec.companies?.name || '').replace(/\s+/g, '').toLowerCase();
-                                  const sum = (rec.summary || '').replace(/\s+/g, '').toLowerCase();
-                                  return (rn && (rn === normSt || rn.includes(normSt) || normSt.includes(rn))) || (normSt.length >= 2 && sum.includes(normSt));
-                                });
-                                const isDone = matchedRecs.length > 0;
-                                const matchedComp = findCompanyForStore(st.name);
-                                const primaryPhone = fmtPhoneDisplay(matchedComp?.mobile || matchedComp?.tel || '');
-                                const secondaryPhone = fmtPhoneDisplay(matchedComp?.mobile && matchedComp?.tel && matchedComp.mobile !== matchedComp.tel ? matchedComp.tel : '');
+                          {stops.length > 0 && (() => {
+                            const enrichedStops = stops.map((st) => {
+                              const normSt = st.name.replace(/\s+/g, '').toLowerCase();
+                              const matchedRecs = selectedRecords.filter((rec) => {
+                                const rn = (rec.companies?.name || '').replace(/\s+/g, '').toLowerCase();
+                                const sum = (rec.summary || '').replace(/\s+/g, '').toLowerCase();
+                                return (rn && (rn === normSt || rn.includes(normSt) || normSt.includes(rn))) || (normSt.length >= 2 && sum.includes(normSt));
+                              });
+                              const isDone = matchedRecs.length > 0;
+                              const matchedComp = findCompanyForStore(st.name);
+                              const primaryPhone = fmtPhoneDisplay(matchedComp?.mobile || matchedComp?.tel || '');
+                              const secondaryPhone = fmtPhoneDisplay(matchedComp?.mobile && matchedComp?.tel && matchedComp.mobile !== matchedComp.tel ? matchedComp.tel : '');
+                              return { st, matchedRecs, isDone, matchedComp, primaryPhone, secondaryPhone };
+                            });
+                            const doneCount = enrichedStops.filter((x) => x.isDone).length;
+                            const totalCount = enrichedStops.length;
+                            const pct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
+                            const nextOrder = enrichedStops.find((x) => !x.isDone)?.st.order ?? null;
+                            const prepItems = buildPrepChecklist(stops);
+                            const smsDay = ev.event_date === today ? '오늘' : '내일';
+                            const openBatchSms = () => {
+                              const q: SmsQueueItem[] = enrichedStops.map((x) => ({
+                                rawStoreName: x.matchedComp?.name || x.st.name,
+                                phone: x.primaryPhone,
+                                altPhone: x.secondaryPhone,
+                                workType: x.st.workType,
+                                note: x.st.note
+                              }));
+                              if (q.length === 0) return;
+                              setSmsTarget({
+                                rawStoreName: q[0].rawStoreName,
+                                phone: q[0].phone,
+                                altPhone: q[0].altPhone,
+                                workType: q[0].workType,
+                                note: q[0].note,
+                                defaultDay: smsDay,
+                                eventDate: ev.event_date,
+                                queue: q,
+                                initialQueueIndex: 0
+                              });
+                            };
+                            return (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                              {/* 4) 진행률 바 + 6) 전체 연속 문자 버튼 */}
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '6px 8px', borderRadius: 8, background: '#fff', border: '1px solid #e2e8f0' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                                  <span style={{ fontSize: 11, fontWeight: 800, color: doneCount === totalCount ? '#15803d' : '#1e3a8a' }}>
+                                    {doneCount === totalCount ? '🎉 전체 방문 완료' : `🚗 방문 진행률 ${doneCount}/${totalCount} (${pct}%)`}
+                                  </span>
+                                  {totalCount > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={openBatchSms}
+                                      style={{ fontSize: 10.5, padding: '3px 8px', borderRadius: 999, background: '#2563eb', color: '#fff', border: 'none', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}
+                                      title="이 방문 경로의 모든 매장에 연속으로 문자 보내기"
+                                    >
+                                      <MessageSquare size={10} /> 전체 연속 문자 ({totalCount}곳)
+                                    </button>
+                                  )}
+                                </div>
+                                <div style={{ width: '100%', height: 6, borderRadius: 999, background: '#e2e8f0', overflow: 'hidden' }}>
+                                  <div style={{ width: `${pct}%`, height: '100%', background: doneCount === totalCount ? '#16a34a' : '#2563eb', transition: 'width 0.25s ease' }} />
+                                </div>
+                              </div>
+
+                              {/* 5) 출발 전 준비물 체크리스트 */}
+                              {prepItems.length > 0 && (
+                                <div style={{ padding: '6px 8px', borderRadius: 8, background: '#fffbeb', border: '1px solid #fde68a', display: 'flex', flexDirection: 'column', gap: 5 }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                                    <span style={{ fontSize: 11, fontWeight: 800, color: '#92400e', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                      <Package size={12} /> 출발 전 준비물 체크리스트
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => copyPrepChecklist(ev.id, ev.event_date, prepItems)}
+                                      style={{ fontSize: 10, padding: '2px 7px', borderRadius: 999, background: copiedPrepEvId === ev.id ? '#dcfce7' : '#fff', color: copiedPrepEvId === ev.id ? '#15803d' : '#92400e', border: '1px solid #fcd34d', fontWeight: 700, cursor: 'pointer' }}
+                                    >
+                                      {copiedPrepEvId === ev.id ? '✓ 복사됨' : '📋 준비물 복사'}
+                                    </button>
+                                  </div>
+                                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                                    {prepItems.map((it) => {
+                                      const pk = `${ev.id}-${it.label}`;
+                                      const checked = !!prepChecked[pk];
+                                      return (
+                                        <button
+                                          key={pk}
+                                          type="button"
+                                          onClick={() => setPrepChecked((prev) => ({ ...prev, [pk]: !prev[pk] }))}
+                                          style={{
+                                            fontSize: 10.5,
+                                            padding: '2px 7px',
+                                            borderRadius: 6,
+                                            border: `1px solid ${checked ? '#86efac' : '#fcd34d'}`,
+                                            background: checked ? '#dcfce7' : '#fff',
+                                            color: checked ? '#15803d' : '#78350f',
+                                            textDecoration: checked ? 'line-through' : 'none',
+                                            fontWeight: 700,
+                                            cursor: 'pointer'
+                                          }}
+                                        >
+                                          {checked ? '☑' : '☐'} {it.label} ×{it.count}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
+
+                              {enrichedStops.map(({ st, matchedRecs, isDone, matchedComp, primaryPhone, secondaryPhone }) => {
                                 const bizDisplay = fmtBizNo(matchedComp?.biz_no || '');
                                 const bizKey = `${ev.id}-st-${st.order}`;
-                                const smsDay: '오늘' | '내일' = ev.event_date === today ? '오늘' : '내일';
+                                const isNext = !isDone && nextOrder === st.order;
+                                const eqList = matchedComp?.installed_equipments || [];
+                                const asList = matchedComp?.support_history || [];
+                                const hasDetailInfo = eqList.length > 0 || asList.length > 0;
+                                const isDetailOpen = !!expandedStopInfo[bizKey];
                                 return (
-                                  <div key={bizKey} style={{ display: 'flex', flexDirection: 'column', gap: 5, padding: '6px 8px', borderRadius: 8, background: isDone ? '#f0fdf4' : '#fff', border: `1px solid ${isDone ? '#86efac' : '#e5e7eb'}` }}>
+                                  <div
+                                    key={bizKey}
+                                    style={{
+                                      display: 'flex',
+                                      flexDirection: 'column',
+                                      gap: 5,
+                                      padding: '7px 8px',
+                                      borderRadius: 8,
+                                      background: isDone ? '#f0fdf4' : isNext ? '#eff6ff' : '#fff',
+                                      border: isDone ? '1px solid #86efac' : isNext ? '2px solid #2563eb' : '1px solid #e5e7eb'
+                                    }}
+                                  >
                                     <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 6 }}>
                                       <div style={{ minWidth: 0, flex: 1 }}>
                                         <span style={{ fontWeight: 800, color: isDone ? '#15803d' : 'var(--accent)', marginRight: 4 }}>{st.order}.</span>
+                                        {isNext && (
+                                          <span style={{ fontSize: 10, fontWeight: 800, padding: '1px 6px', borderRadius: 999, background: '#2563eb', color: '#fff', marginRight: 4 }}>
+                                            📍 다음 방문지
+                                          </span>
+                                        )}
                                         {st.workType && (() => { const ts = getWorkTagStyle(st.workType); return <span style={{ fontSize: 10, fontWeight: 800, padding: '1px 5px', borderRadius: 5, background: ts.bg, color: ts.color, border: `1px solid ${ts.border}`, marginRight: 4 }}>{st.workType}</span>; })()}
                                         <strong>{st.name}</strong>
                                         {isDone && (
@@ -1734,6 +1931,72 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                                         </div>
                                       );
                                     })()}
+                                    {/* 3) 기존 설치장비 · 최근 A/S 이력 바로 펼치기 */}
+                                    {hasDetailInfo && (
+                                      <div style={{ paddingLeft: 14, marginTop: 1 }}>
+                                        <button
+                                          type="button"
+                                          onClick={() => setExpandedStopInfo((prev) => ({ ...prev, [bizKey]: !prev[bizKey] }))}
+                                          style={{
+                                            fontSize: 10.5,
+                                            padding: '2px 7px',
+                                            borderRadius: 6,
+                                            background: isDetailOpen ? '#e0e7ff' : '#f8fafc',
+                                            color: '#3730a3',
+                                            border: '1px solid #c7d2fe',
+                                            fontWeight: 700,
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: 3,
+                                            cursor: 'pointer'
+                                          }}
+                                        >
+                                          <Wrench size={10} />
+                                          설치장비({eqList.length}) · A/S({asList.length})
+                                          {isDetailOpen ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+                                        </button>
+                                        {isDetailOpen && (
+                                          <div style={{ marginTop: 5, padding: '6px 8px', borderRadius: 7, background: '#fff', border: '1px solid #c7d2fe', display: 'flex', flexDirection: 'column', gap: 6, fontSize: 10.5 }}>
+                                            {eqList.length > 0 && (
+                                              <div>
+                                                <div style={{ fontWeight: 800, color: '#312e81', marginBottom: 3 }}>📦 기존 설치장비</div>
+                                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                                                  {eqList.map((eq, ei) => (
+                                                    <span
+                                                      key={ei}
+                                                      style={{
+                                                        padding: '1px 6px',
+                                                        borderRadius: 5,
+                                                        background: eq.old ? '#fef2f2' : '#f1f5f9',
+                                                        color: eq.old ? '#b91c1c' : '#1e293b',
+                                                        border: `1px solid ${eq.old ? '#fecaca' : '#cbd5e1'}`,
+                                                        fontWeight: 600
+                                                      }}
+                                                    >
+                                                      {eq.name}{eq.qty && eq.qty > 1 ? ` ×${eq.qty}` : ''}{eq.old ? ' (구형)' : ''}
+                                                    </span>
+                                                  ))}
+                                                </div>
+                                              </div>
+                                            )}
+                                            {asList.length > 0 && (
+                                              <div>
+                                                <div style={{ fontWeight: 800, color: '#312e81', marginBottom: 3 }}>🛠️ 최근 A/S 이력 (최근 {Math.min(asList.length, 5)}건)</div>
+                                                <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                                                  {asList.slice(0, 5).map((h, hi) => (
+                                                    <div key={hi} style={{ padding: '3px 5px', borderRadius: 5, background: '#f8fafc', border: '1px solid #e2e8f0', lineHeight: 1.35 }}>
+                                                      <span style={{ fontWeight: 700, color: '#475569', marginRight: 4 }}>{h.date || '-'}</span>
+                                                      {h.type && <span style={{ fontSize: 9.5, padding: '0 4px', borderRadius: 4, background: '#e0e7ff', color: '#3730a3', fontWeight: 700, marginRight: 4 }}>{h.type}</span>}
+                                                      <span style={{ color: '#1f2937' }}>{h.summary || '(내용 없음)'}</span>
+                                                    </div>
+                                                  ))}
+                                                </div>
+                                              </div>
+                                            )}
+                                          </div>
+                                        )}
+                                      </div>
+                                    )}
                                     {matchedRecs.length > 0 && (
                                       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 2, paddingTop: 4, borderTop: '1px dashed #bbf7d0' }}>
                                         {matchedRecs.map((mr) => {
@@ -1764,7 +2027,8 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                                 );
                               })}
                             </div>
-                          )}
+                            );
+                          })()}
                           {mapLink && (
                             <div>
                               <a
@@ -1931,6 +2195,8 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
           note={smsTarget.note}
           defaultDay={smsTarget.defaultDay}
           eventDate={smsTarget.eventDate}
+          queue={smsTarget.queue}
+          initialQueueIndex={smsTarget.initialQueueIndex}
           onClose={() => setSmsTarget(null)}
         />
       )}

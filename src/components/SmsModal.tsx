@@ -1,17 +1,45 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Calendar, Check, Cloud, CloudOff, Copy, MessageSquare, Plus, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Calendar,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Cloud,
+  CloudOff,
+  Copy,
+  Download,
+  Image as ImageIcon,
+  MessageSquare,
+  Pencil,
+  Plus,
+  Share2,
+  Star,
+  Trash2,
+  X
+} from 'lucide-react';
 import { supabase } from '../lib/supabase';
 
 export type CustomSmsTemplate = {
   id: string;
   name: string;
   body: string;
+  sort_order?: number;
+};
+
+export type SmsQueueItem = {
+  rawStoreName: string;
+  phone?: string;
+  altPhone?: string;
+  workType?: string;
+  note?: string;
 };
 
 export type DayPresetKey = '오늘' | '내일' | '모레' | '다음주 월요일' | '일정일' | '직접선택' | '비워두기';
 export type TimeModeKey = '오전 중' | '오후 중' | '시간설정' | '비워두기';
 
 export const CUSTOM_SMS_STORAGE_KEY = 'sidenote_custom_sms_templates_v1';
+export const DEFAULT_SMS_TPL_STORAGE_KEY = 'sidenote_default_sms_tpl_id_v1';
+export const BUSINESS_CARD_URL = '/haram-business-card.jpg';
 
 export function loadCustomSmsTemplates(): CustomSmsTemplate[] {
   try {
@@ -30,6 +58,23 @@ export function saveCustomSmsTemplates(list: CustomSmsTemplate[]) {
     localStorage.setItem(CUSTOM_SMS_STORAGE_KEY, JSON.stringify(list));
   } catch {
     // ignore storage quota errors
+  }
+}
+
+export function loadDefaultSmsTplId(): string | null {
+  try {
+    return localStorage.getItem(DEFAULT_SMS_TPL_STORAGE_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveDefaultSmsTplId(id: string | null) {
+  try {
+    if (id) localStorage.setItem(DEFAULT_SMS_TPL_STORAGE_KEY, id);
+    else localStorage.removeItem(DEFAULT_SMS_TPL_STORAGE_KEY);
+  } catch {
+    // ignore
   }
 }
 
@@ -222,6 +267,40 @@ export function applyTemplateVars(body: string, storeName: string, dayWord: stri
   return cleanSmsSpacing(out);
 }
 
+async function fetchBusinessCardAsPngBlob(): Promise<Blob> {
+  const res = await fetch(BUSINESS_CARD_URL);
+  if (!res.ok) throw new Error('명함 이미지를 불러오지 못했습니다.');
+  const jpgBlob = await res.blob();
+  return new Promise<Blob>((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    const objUrl = URL.createObjectURL(jpgBlob);
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth || img.width;
+        canvas.height = img.naturalHeight || img.height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('canvas context error');
+        ctx.drawImage(img, 0, 0);
+        canvas.toBlob((pngBlob) => {
+          URL.revokeObjectURL(objUrl);
+          if (pngBlob) resolve(pngBlob);
+          else reject(new Error('PNG 변환 실패'));
+        }, 'image/png');
+      } catch (err) {
+        URL.revokeObjectURL(objUrl);
+        reject(err);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objUrl);
+      reject(new Error('이미지 로드 실패'));
+    };
+    img.src = objUrl;
+  });
+}
+
 const BUILTIN_TPLS = [
   { key: '폐업회수', label: '장비회수' },
   { key: '추가설치', label: '교체/추가설치' },
@@ -241,6 +320,8 @@ export type SmsModalProps = {
   note?: string;
   defaultDay?: string;
   eventDate?: string;
+  queue?: SmsQueueItem[];
+  initialQueueIndex?: number;
   onClose: () => void;
 };
 
@@ -253,10 +334,21 @@ export function SmsModal({
   note = '',
   defaultDay = '오늘',
   eventDate = '',
+  queue,
+  initialQueueIndex = 0,
   onClose
 }: SmsModalProps) {
-  const mainPhone = phone || initialPhone || '';
-  const cleanedName = cleanStoreNameForSms(rawStoreName);
+  const hasQueue = Boolean(queue && queue.length > 1);
+  const [queueIdx, setQueueIdx] = useState(initialQueueIndex);
+  const curQueueItem = hasQueue && queue ? queue[queueIdx] || queue[0] : null;
+
+  const activeRawStoreName = curQueueItem ? curQueueItem.rawStoreName : rawStoreName;
+  const mainPhone = curQueueItem ? (curQueueItem.phone || '') : (phone || initialPhone || '');
+  const curAltPhone = curQueueItem ? (curQueueItem.altPhone || '') : altPhone;
+  const curWorkType = curQueueItem ? (curQueueItem.workType || '') : workType;
+  const curNote = curQueueItem ? (curQueueItem.note || '') : note;
+
+  const cleanedName = cleanStoreNameForSms(activeRawStoreName);
 
   const todayYmd = useMemo(() => toYmd(new Date()), []);
   const tomorrowYmd = useMemo(() => toYmd(addDays(new Date(), 1)), []);
@@ -269,10 +361,20 @@ export function SmsModal({
       ? '내일'
       : '오늘';
 
-  const [phoneInput, setPhoneInput] = useState(mainPhone || altPhone || '');
+  const initialCachedTemplates = useMemo(() => loadCustomSmsTemplates(), []);
+  const initialDefaultId = useMemo(() => {
+    const pinned = initialCachedTemplates.find((t) => typeof t.sort_order === 'number' && t.sort_order < 0);
+    if (pinned) return pinned.id;
+    const saved = loadDefaultSmsTplId();
+    if (saved && initialCachedTemplates.some((t) => t.id === saved)) return saved;
+    return null;
+  }, [initialCachedTemplates]);
+
+  const [phoneInput, setPhoneInput] = useState(mainPhone || curAltPhone || '');
   const [storeName, setStoreName] = useState(cleanedName);
-  const [tplKey, setTplKey] = useState(() => inferDefaultTplKey(workType, note));
-  const [activeCustomId, setActiveCustomId] = useState<string | null>(null);
+  const [tplKey, setTplKey] = useState(() => inferDefaultTplKey(curWorkType, curNote));
+  const [activeCustomId, setActiveCustomId] = useState<string | null>(initialDefaultId);
+  const [defaultCustomId, setDefaultCustomId] = useState<string | null>(initialDefaultId);
   const [dayPreset, setDayPreset] = useState<DayPresetKey>(initialDayPreset);
   const [useExactDate, setUseExactDate] = useState(false);
   const [customDateYmd, setCustomDateYmd] = useState(() => eventDate || tomorrowYmd);
@@ -280,15 +382,30 @@ export function SmsModal({
   const [specificTime, setSpecificTime] = useState('11시경');
 
   const initialDayWord = resolveDayWord(initialDayPreset, false, eventDate || tomorrowYmd, eventDate);
-  const [body, setBody] = useState(() =>
-    buildBuiltinSmsText(inferDefaultTplKey(workType, note), cleanedName, initialDayWord, '오후 중')
-  );
-  const [customTemplates, setCustomTemplates] = useState<CustomSmsTemplate[]>(() => loadCustomSmsTemplates());
+  const [body, setBody] = useState(() => {
+    if (initialDefaultId) {
+      const defTpl = initialCachedTemplates.find((t) => t.id === initialDefaultId);
+      if (defTpl) return applyTemplateVars(defTpl.body, cleanedName, initialDayWord, '오후 중');
+    }
+    return buildBuiltinSmsText(inferDefaultTplKey(curWorkType, curNote), cleanedName, initialDayWord, '오후 중');
+  });
+
+  const userManuallyEditedRef = useRef(false);
+  const [customTemplates, setCustomTemplates] = useState<CustomSmsTemplate[]>(initialCachedTemplates);
   const [dbSynced, setDbSynced] = useState<'loading' | 'synced' | 'missing_table' | 'offline'>('loading');
   const [savingTplOpen, setSavingTplOpen] = useState(false);
   const [savingBusy, setSavingBusy] = useState(false);
   const [newTplName, setNewTplName] = useState('');
+
+  // Inline editing state for an existing custom template
+  const [editingTplId, setEditingTplId] = useState<string | null>(null);
+  const [editTplName, setEditTplName] = useState('');
+  const [editTplBody, setEditTplBody] = useState('');
+  const [editBusy, setEditBusy] = useState(false);
+
   const [copied, setCopied] = useState(false);
+  const [cardCopied, setCardCopied] = useState(false);
+  const [cardBusy, setCardBusy] = useState(false);
 
   const activeDayWord = resolveDayWord(dayPreset, useExactDate, customDateYmd, eventDate);
   const activeTimeWord =
@@ -317,7 +434,7 @@ export function SmsModal({
       try {
         const { data, error } = await supabase
           .from('sms_templates')
-          .select('id, name, body')
+          .select('id, name, body, sort_order')
           .order('sort_order', { ascending: true })
           .order('created_at', { ascending: true });
         if (error) {
@@ -331,11 +448,22 @@ export function SmsModal({
           const rows: CustomSmsTemplate[] = data.map((r) => ({
             id: String(r.id),
             name: String(r.name),
-            body: String(r.body)
+            body: String(r.body),
+            sort_order: typeof r.sort_order === 'number' ? r.sort_order : 0
           }));
           setCustomTemplates(rows);
           saveCustomSmsTemplates(rows);
           setDbSynced('synced');
+
+          const dbPinned = rows.find((r) => (r.sort_order ?? 0) < 0);
+          if (dbPinned) {
+            setDefaultCustomId(dbPinned.id);
+            saveDefaultSmsTplId(dbPinned.id);
+            if (!userManuallyEditedRef.current) {
+              setActiveCustomId(dbPinned.id);
+              setBody(applyTemplateVars(dbPinned.body, storeName, activeDayWord, activeTimeWord));
+            }
+          }
         }
       } catch {
         if (!cancelled) setDbSynced('offline');
@@ -351,10 +479,11 @@ export function SmsModal({
     nextCustomId: string | null,
     nextStore: string,
     nextDay: string,
-    nextTime: string
+    nextTime: string,
+    templatesList: CustomSmsTemplate[] = customTemplates
   ) => {
     if (nextCustomId) {
-      const found = customTemplates.find((t) => t.id === nextCustomId);
+      const found = templatesList.find((t) => t.id === nextCustomId);
       if (found) {
         setBody(applyTemplateVars(found.body, nextStore, nextDay, nextTime));
         return;
@@ -363,24 +492,43 @@ export function SmsModal({
     setBody(buildBuiltinSmsText(nextTplKey, nextStore, nextDay, nextTime));
   };
 
+  // Queue navigation (연속 발송: 템플릿/날짜/시간 유지한 채 상호·번호만 자동 교체)
+  const goQueueIndex = (nextIdx: number) => {
+    if (!queue || nextIdx < 0 || nextIdx >= queue.length) return;
+    const item = queue[nextIdx];
+    const nextCleaned = cleanStoreNameForSms(item.rawStoreName);
+    const nextPhone = item.phone || item.altPhone || '';
+    setQueueIdx(nextIdx);
+    setStoreName(nextCleaned);
+    setPhoneInput(nextPhone);
+    setCopied(false);
+    const nextBuiltinKey = activeCustomId ? tplKey : inferDefaultTplKey(item.workType, item.note);
+    if (!activeCustomId) setTplKey(nextBuiltinKey);
+    rebuildBody(nextBuiltinKey, activeCustomId, nextCleaned, activeDayWord, activeTimeWord);
+  };
+
   const handleSelectBuiltin = (key: string) => {
+    userManuallyEditedRef.current = true;
     setTplKey(key);
     setActiveCustomId(null);
     rebuildBody(key, null, storeName, activeDayWord, activeTimeWord);
   };
 
   const handleSelectCustom = (tpl: CustomSmsTemplate) => {
+    userManuallyEditedRef.current = true;
     setActiveCustomId(tpl.id);
     setBody(applyTemplateVars(tpl.body, storeName, activeDayWord, activeTimeWord));
   };
 
   const handleDayPresetChange = (nextPreset: DayPresetKey) => {
+    userManuallyEditedRef.current = true;
     setDayPreset(nextPreset);
     const nextWord = resolveDayWord(nextPreset, useExactDate, customDateYmd, eventDate);
     rebuildBody(tplKey, activeCustomId, storeName, nextWord, activeTimeWord);
   };
 
   const handleToggleExactDate = () => {
+    userManuallyEditedRef.current = true;
     const nextExact = !useExactDate;
     setUseExactDate(nextExact);
     const nextWord = resolveDayWord(dayPreset, nextExact, customDateYmd, eventDate);
@@ -388,6 +536,7 @@ export function SmsModal({
   };
 
   const handleCustomDateChange = (ymd: string) => {
+    userManuallyEditedRef.current = true;
     setCustomDateYmd(ymd);
     setDayPreset('직접선택');
     const nextWord = resolveDayWord('직접선택', useExactDate, ymd, eventDate);
@@ -395,6 +544,7 @@ export function SmsModal({
   };
 
   const handleTimeModeChange = (nextMode: TimeModeKey) => {
+    userManuallyEditedRef.current = true;
     setTimeMode(nextMode);
     const nextTime = nextMode === '비워두기' ? '' : nextMode === '시간설정' ? specificTime.trim() : nextMode;
     rebuildBody(tplKey, activeCustomId, storeName, activeDayWord, nextTime);
@@ -407,6 +557,7 @@ export function SmsModal({
     const m = parseInt(parts[1], 10);
     if (isNaN(h) || isNaN(m)) return;
     const formatted = m === 0 ? `${h}시경` : `${h}시 ${m}분경`;
+    userManuallyEditedRef.current = true;
     setTimeMode('시간설정');
     setSpecificTime(formatted);
     rebuildBody(tplKey, activeCustomId, storeName, activeDayWord, formatted);
@@ -441,10 +592,10 @@ export function SmsModal({
         const { data, error } = await supabase
           .from('sms_templates')
           .upsert({ name, body: reusableBody, updated_at: new Date().toISOString() }, { onConflict: 'name' })
-          .select('id, name, body')
+          .select('id, name, body, sort_order')
           .single();
         if (!error && data) {
-          savedRow = { id: String(data.id), name: String(data.name), body: String(data.body) };
+          savedRow = { id: String(data.id), name: String(data.name), body: String(data.body), sort_order: data.sort_order ?? 0 };
           setDbSynced('synced');
         } else if (error) {
           const msg = `${error.message || ''} ${error.code || ''}`;
@@ -458,7 +609,8 @@ export function SmsModal({
       const finalRow: CustomSmsTemplate = savedRow || {
         id: existing ? existing.id : `local_${Date.now()}`,
         name,
-        body: reusableBody
+        body: reusableBody,
+        sort_order: existing?.sort_order ?? 0
       };
       const next = existing
         ? customTemplates.map((t) => (t.name === name ? finalRow : t))
@@ -474,13 +626,88 @@ export function SmsModal({
     }
   };
 
+  // Start inline editing an existing template
+  const startEditTemplate = (tpl: CustomSmsTemplate) => {
+    setEditingTplId(tpl.id);
+    setEditTplName(tpl.name);
+    setEditTplBody(tpl.body);
+    setSavingTplOpen(false);
+  };
+
+  const handleUpdateCustomTemplate = async () => {
+    if (!editingTplId) return;
+    const name = editTplName.trim();
+    const rawBody = editTplBody.trim();
+    if (!name || !rawBody) {
+      alert('템플릿 이름과 내용을 모두 입력해 주세요.');
+      return;
+    }
+    setEditBusy(true);
+    try {
+      if (navigator.onLine && dbSynced === 'synced' && !editingTplId.startsWith('local_')) {
+        const { error } = await supabase
+          .from('sms_templates')
+          .update({ name, body: rawBody, updated_at: new Date().toISOString() })
+          .eq('id', editingTplId);
+        if (error) {
+          alert(`템플릿 수정 오류: ${error.message}`);
+          return;
+        }
+      }
+      const next = customTemplates.map((t) =>
+        t.id === editingTplId ? { ...t, name, body: rawBody } : t
+      );
+      setCustomTemplates(next);
+      saveCustomSmsTemplates(next);
+      if (activeCustomId === editingTplId) {
+        setBody(applyTemplateVars(rawBody, storeName, activeDayWord, activeTimeWord));
+      }
+      setEditingTplId(null);
+    } finally {
+      setEditBusy(false);
+    }
+  };
+
+  // Pin / Unpin default template (synced via sort_order = -1 in Supabase)
+  const handleToggleDefaultTemplate = async (tpl: CustomSmsTemplate) => {
+    const isAlreadyDefault = defaultCustomId === tpl.id;
+    const nextDefaultId = isAlreadyDefault ? null : tpl.id;
+    setDefaultCustomId(nextDefaultId);
+    saveDefaultSmsTplId(nextDefaultId);
+
+    const next = customTemplates
+      .map((t) => ({
+        ...t,
+        sort_order: nextDefaultId && t.id === nextDefaultId ? -1 : 0
+      }))
+      .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+    setCustomTemplates(next);
+    saveCustomSmsTemplates(next);
+
+    if (navigator.onLine && dbSynced === 'synced') {
+      try {
+        await supabase.from('sms_templates').update({ sort_order: 0 }).lt('sort_order', 0);
+        if (nextDefaultId && !nextDefaultId.startsWith('local_')) {
+          await supabase.from('sms_templates').update({ sort_order: -1 }).eq('id', nextDefaultId);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  };
+
   const handleDeleteCustomTemplate = async (tpl: CustomSmsTemplate) => {
     const next = customTemplates.filter((t) => t.id !== tpl.id);
     setCustomTemplates(next);
     saveCustomSmsTemplates(next);
     if (activeCustomId === tpl.id) setActiveCustomId(null);
+    if (defaultCustomId === tpl.id) {
+      setDefaultCustomId(null);
+      saveDefaultSmsTplId(null);
+    }
+    if (editingTplId === tpl.id) setEditingTplId(null);
 
-    if (navigator.onLine && dbSynced === 'synced') {
+    if (navigator.onLine && dbSynced === 'synced' && !tpl.id.startsWith('local_')) {
       try {
         await supabase.from('sms_templates').delete().eq('id', tpl.id);
       } catch {
@@ -498,6 +725,61 @@ export function SmsModal({
     } catch {
       alert('복사에 실패했습니다. 문구를 직접 선택해 복사해 주세요.');
     }
+  };
+
+  const handleCopyBusinessCard = async () => {
+    setCardBusy(true);
+    try {
+      const pngBlob = await fetchBusinessCardAsPngBlob();
+      if (navigator.clipboard && typeof ClipboardItem !== 'undefined') {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+        setCardCopied(true);
+        setTimeout(() => setCardCopied(false), 2200);
+      } else {
+        handleDownloadBusinessCard();
+      }
+    } catch {
+      // Fallback: download image so user can attach immediately from gallery
+      handleDownloadBusinessCard();
+      alert('이 브라우저에서는 이미지 직접 복사가 제한되어 명함 이미지를 저장했습니다. 문자창에서 바로 첨부해 주세요.');
+    } finally {
+      setCardBusy(false);
+    }
+  };
+
+  const handleShareCardWithText = async () => {
+    setCardBusy(true);
+    try {
+      const res = await fetch(BUSINESS_CARD_URL);
+      const blob = await res.blob();
+      const file = new File([blob], '하람아이앤씨_명함.jpg', { type: 'image/jpeg' });
+      const nav = navigator as Navigator & { canShare?: (data?: ShareData) => boolean };
+      if (nav.share && (!nav.canShare || nav.canShare({ files: [file] }))) {
+        await nav.share({
+          title: '하람아이앤씨 방문 안내',
+          text: body,
+          files: [file]
+        });
+      } else {
+        await handleCopy();
+        await handleCopyBusinessCard();
+      }
+    } catch (err) {
+      if ((err as Error)?.name !== 'AbortError') {
+        await handleCopyBusinessCard();
+      }
+    } finally {
+      setCardBusy(false);
+    }
+  };
+
+  const handleDownloadBusinessCard = () => {
+    const a = document.createElement('a');
+    a.href = BUSINESS_CARD_URL;
+    a.download = '하람아이앤씨_명함.jpg';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
   };
 
   const handleOpenSmsApp = () => {
@@ -539,8 +821,8 @@ export function SmsModal({
         onClick={(e) => e.stopPropagation()}
         style={{
           width: '100%',
-          maxWidth: 450,
-          maxHeight: '90vh',
+          maxWidth: 460,
+          maxHeight: '92vh',
           overflow: 'hidden',
           background: '#fff',
           borderRadius: 14,
@@ -572,6 +854,65 @@ export function SmsModal({
           </button>
         </div>
 
+        {/* Queue Bar (일정 전체 연속 발송 모드) */}
+        {hasQueue && queue && (
+          <div
+            style={{
+              flexShrink: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 6,
+              padding: '7px 12px',
+              background: '#eff6ff',
+              borderBottom: '1px solid #bfdbfe',
+              fontSize: 11.5
+            }}
+          >
+            <button
+              type="button"
+              disabled={queueIdx <= 0}
+              onClick={() => goQueueIndex(queueIdx - 1)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 2,
+                padding: '3px 8px',
+                borderRadius: 6,
+                border: '1px solid #93c5fd',
+                background: queueIdx <= 0 ? '#f1f5f9' : '#fff',
+                color: queueIdx <= 0 ? '#94a3b8' : '#1d4ed8',
+                fontWeight: 700,
+                cursor: queueIdx <= 0 ? 'default' : 'pointer'
+              }}
+            >
+              <ChevronLeft size={13} /> 이전
+            </button>
+            <div style={{ fontWeight: 800, color: '#1e3a8a', textAlign: 'center', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              연속 발송 {queueIdx + 1} / {queue.length}
+            </div>
+            <button
+              type="button"
+              disabled={queueIdx >= queue.length - 1}
+              onClick={() => goQueueIndex(queueIdx + 1)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 2,
+                padding: '3px 9px',
+                borderRadius: 6,
+                border: '1px solid #2563eb',
+                background: queueIdx >= queue.length - 1 ? '#f1f5f9' : '#2563eb',
+                color: queueIdx >= queue.length - 1 ? '#94a3b8' : '#fff',
+                fontWeight: 800,
+                cursor: queueIdx >= queue.length - 1 ? 'default' : 'pointer'
+              }}
+            >
+              다음 매장 <ChevronRight size={13} />
+            </button>
+          </div>
+        )}
+
         {/* Scrollable Body */}
         <div style={{ flex: 1, overflowY: 'auto', padding: 13, display: 'flex', flexDirection: 'column', gap: 10 }}>
           {/* 받는번호 */}
@@ -584,10 +925,10 @@ export function SmsModal({
               placeholder="전화번호 입력 (예: 010-1234-5678)"
               style={{ flex: 1, fontSize: 12, padding: '5px 8px' }}
             />
-            {mainPhone && altPhone && mainPhone !== altPhone && (
+            {mainPhone && curAltPhone && mainPhone !== curAltPhone && (
               <button
                 type="button"
-                onClick={() => setPhoneInput(phoneInput === mainPhone ? altPhone : mainPhone)}
+                onClick={() => setPhoneInput(phoneInput === mainPhone ? curAltPhone : mainPhone)}
                 style={{ fontSize: 10, padding: '4px 7px', borderRadius: 6, border: '1px solid #d1d5db', background: '#f9fafb' }}
                 title="다른 번호로 전환"
               >
@@ -613,7 +954,7 @@ export function SmsModal({
             <button
               type="button"
               onClick={() => {
-                const next = storeName === cleanedName ? rawStoreName : cleanedName;
+                const next = storeName === cleanedName ? activeRawStoreName : cleanedName;
                 setStoreName(next);
                 rebuildBody(tplKey, activeCustomId, next, activeDayWord, activeTimeWord);
               }}
@@ -640,7 +981,7 @@ export function SmsModal({
             </div>
           </div>
 
-          {/* 내 저장 템플릿 (Supabase DB 클라우드 동기화) */}
+          {/* 내 저장 템플릿 (수정 · 기본값 고정 · 클라우드 동기화) */}
           <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 10, padding: '8px 10px' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6, gap: 6 }}>
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
@@ -665,7 +1006,10 @@ export function SmsModal({
               </div>
               <button
                 type="button"
-                onClick={() => setSavingTplOpen((v) => !v)}
+                onClick={() => {
+                  setSavingTplOpen((v) => !v);
+                  setEditingTplId(null);
+                }}
                 style={{
                   fontSize: 11,
                   padding: '2px 8px',
@@ -711,6 +1055,36 @@ export function SmsModal({
               </div>
             )}
 
+            {/* 템플릿 직접 수정 박스 */}
+            {editingTplId && (
+              <div style={{ background: '#fff', border: '1px solid #93c5fd', borderRadius: 8, padding: 8, marginBottom: 7, display: 'flex', flexDirection: 'column', gap: 5 }}>
+                <div style={{ fontSize: 10.5, fontWeight: 700, color: '#1d4ed8' }}>
+                  ✏️ 템플릿 수정 (변수: {'{상호}'}, {'{날짜}'}, {'{시간}'})
+                </div>
+                <input
+                  type="text"
+                  value={editTplName}
+                  onChange={(e) => setEditTplName(e.target.value)}
+                  placeholder="템플릿 이름"
+                  style={{ fontSize: 11.5, padding: '4px 7px' }}
+                />
+                <textarea
+                  rows={4}
+                  value={editTplBody}
+                  onChange={(e) => setEditTplBody(e.target.value)}
+                  style={{ fontSize: 11.5, lineHeight: 1.45, padding: 6, borderRadius: 6, border: '1px solid #cbd5e1' }}
+                />
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 5 }}>
+                  <button type="button" className="btn-ghost" onClick={() => setEditingTplId(null)} style={{ fontSize: 11, padding: '3px 8px' }}>
+                    취소
+                  </button>
+                  <button type="button" className="btn-primary" disabled={editBusy} onClick={handleUpdateCustomTemplate} style={{ fontSize: 11, padding: '3px 10px' }}>
+                    {editBusy ? '저장중' : '수정 저장'}
+                  </button>
+                </div>
+              </div>
+            )}
+
             {customTemplates.length === 0 ? (
               <div style={{ fontSize: 11, color: '#94a3b8' }}>
                 자주 쓰는 문구를 수정한 뒤 [+ 현재 문구 저장]을 누르면 PC·폰·지도에 자동 동기화됩니다.
@@ -719,6 +1093,7 @@ export function SmsModal({
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
                 {customTemplates.map((tpl) => {
                   const isAct = activeCustomId === tpl.id;
+                  const isDef = defaultCustomId === tpl.id;
                   return (
                     <span
                       key={tpl.id}
@@ -727,20 +1102,36 @@ export function SmsModal({
                         alignItems: 'center',
                         gap: 3,
                         borderRadius: 999,
-                        padding: '3px 6px 3px 9px',
+                        padding: '3px 6px 3px 7px',
                         fontSize: 11,
                         background: isAct ? '#0f766e' : '#fff',
                         color: isAct ? '#fff' : '#0f172a',
-                        border: `1px solid ${isAct ? '#0f766e' : '#cbd5e1'}`,
+                        border: `1px solid ${isAct ? '#0f766e' : isDef ? '#f59e0b' : '#cbd5e1'}`,
                         fontWeight: isAct ? 700 : 500
                       }}
                     >
+                      <button
+                        type="button"
+                        onClick={() => handleToggleDefaultTemplate(tpl)}
+                        title={isDef ? '기본 템플릿 해제' : '기본 템플릿으로 고정 (열 때 자동 선택)'}
+                        style={{ background: 'none', border: 'none', padding: 1, color: isDef ? '#f59e0b' : isAct ? '#99f6e4' : '#cbd5e1', cursor: 'pointer', display: 'inline-flex' }}
+                      >
+                        <Star size={11} fill={isDef ? '#f59e0b' : 'none'} />
+                      </button>
                       <button
                         type="button"
                         onClick={() => handleSelectCustom(tpl)}
                         style={{ background: 'none', border: 'none', padding: 0, color: 'inherit', fontSize: 11, fontWeight: 'inherit', cursor: 'pointer' }}
                       >
                         {tpl.name}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => startEditTemplate(tpl)}
+                        title="템플릿 수정"
+                        style={{ background: 'none', border: 'none', padding: 1, color: isAct ? '#ccfbf1' : '#64748b', cursor: 'pointer', display: 'inline-flex' }}
+                      >
+                        <Pencil size={10} />
                       </button>
                       <button
                         type="button"
@@ -859,6 +1250,7 @@ export function SmsModal({
                     key={st}
                     type="button"
                     onClick={() => {
+                      userManuallyEditedRef.current = true;
                       setSpecificTime(st);
                       rebuildBody(tplKey, activeCustomId, storeName, activeDayWord, st);
                     }}
@@ -874,6 +1266,7 @@ export function SmsModal({
                   value={specificTime}
                   onChange={(e) => {
                     const v = e.target.value;
+                    userManuallyEditedRef.current = true;
                     setSpecificTime(v);
                     rebuildBody(tplKey, activeCustomId, storeName, activeDayWord, v);
                   }}
@@ -898,9 +1291,97 @@ export function SmsModal({
             <textarea
               rows={6}
               value={body}
-              onChange={(e) => setBody(e.target.value)}
+              onChange={(e) => {
+                userManuallyEditedRef.current = true;
+                setBody(e.target.value);
+              }}
               style={{ width: '100%', fontSize: 12, lineHeight: 1.55, padding: 8, borderRadius: 8, border: '1px solid #cbd5e1', resize: 'vertical' }}
             />
+          </div>
+
+          {/* 5) 하람아이앤씨 명함 원탭 복사 · 공유 */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '7px 9px',
+              borderRadius: 10,
+              background: '#f1f5f9',
+              border: '1px solid #cbd5e1'
+            }}
+          >
+            <img
+              src={BUSINESS_CARD_URL}
+              alt="하람아이앤씨 명함"
+              style={{ width: 58, height: 34, objectFit: 'cover', borderRadius: 5, border: '1px solid #cbd5e1', flexShrink: 0, background: '#fff' }}
+            />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 11, fontWeight: 800, color: '#0f172a' }}>하람아이앤씨 명함</div>
+              <div style={{ fontSize: 10, color: '#64748b' }}>복사 후 문자창에 바로 붙여넣기</div>
+            </div>
+            <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+              <button
+                type="button"
+                disabled={cardBusy}
+                onClick={handleCopyBusinessCard}
+                style={{
+                  fontSize: 10.5,
+                  padding: '5px 8px',
+                  borderRadius: 7,
+                  border: `1px solid ${cardCopied ? '#16a34a' : '#2563eb'}`,
+                  background: cardCopied ? '#dcfce7' : '#eff6ff',
+                  color: cardCopied ? '#15803d' : '#1d4ed8',
+                  fontWeight: 800,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 3,
+                  cursor: 'pointer'
+                }}
+              >
+                {cardCopied ? <Check size={11} /> : <ImageIcon size={11} />}
+                {cardCopied ? '복사됨!' : '명함 복사'}
+              </button>
+              <button
+                type="button"
+                disabled={cardBusy}
+                onClick={handleShareCardWithText}
+                title="모바일 공유 시트로 명함+문구 함께 보내기"
+                style={{
+                  fontSize: 10.5,
+                  padding: '5px 7px',
+                  borderRadius: 7,
+                  border: '1px solid #cbd5e1',
+                  background: '#fff',
+                  color: '#334155',
+                  fontWeight: 700,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 2,
+                  cursor: 'pointer'
+                }}
+              >
+                <Share2 size={11} /> 공유
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadBusinessCard}
+                title="명함 이미지 저장"
+                style={{
+                  fontSize: 10.5,
+                  padding: '5px 6px',
+                  borderRadius: 7,
+                  border: '1px solid #cbd5e1',
+                  background: '#fff',
+                  color: '#475569',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  cursor: 'pointer'
+                }}
+              >
+                <Download size={11} />
+              </button>
+            </div>
           </div>
         </div>
 
