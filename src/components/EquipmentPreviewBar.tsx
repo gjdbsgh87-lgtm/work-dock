@@ -91,7 +91,7 @@ export function EquipmentPreviewBar({
             onClick={(e) => e.stopPropagation()}
             style={{ width: '100%', maxWidth: 400, maxHeight: '88vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ position: 'sticky', top: -12, zIndex: 25, background: '#fff', margin: '-12px -12px 0 -12px', padding: '12px 12px 10px 12px', borderBottom: '1px solid #f1f5f9', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 <strong style={{ fontSize: 15, color: '#111827' }}>{active.model_code}</strong>
                 {active.category && (

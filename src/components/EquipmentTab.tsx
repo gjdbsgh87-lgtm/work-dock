@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, Cpu, Pencil, Trash2, Wrench } from 'lucide-react';
+import { Camera, Cpu, Pencil, Trash2, Wrench, X } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { PhotoItem, uploadCompressedPhoto } from '../lib/imageUpload';
 import { pushTrashItem } from '../lib/trashStack';
@@ -480,9 +480,9 @@ export function EquipmentTab({ onOpenCompany }: { onOpenCompany?: (target: { id?
           style={{ position: 'fixed', inset: 0, background: 'rgba(17,24,39,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 90, padding: 14 }}
         >
           <div className="card" onClick={(e) => e.stopPropagation()} style={{ width: '100%', maxWidth: 420, maxHeight: '88vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ position: 'sticky', top: -12, zIndex: 25, background: '#fff', margin: '-12px -12px 0 -12px', padding: '12px 12px 10px 12px', borderBottom: '1px solid #f1f5f9', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <strong style={{ fontSize: 15 }}>{lightboxItem.model_code}</strong>
-              <button className="btn-ghost" onClick={() => setLightboxItem(null)}>닫기</button>
+              <button type="button" className="btn-ghost" onClick={() => setLightboxItem(null)} title="닫기" style={{ padding: 4, flexShrink: 0 }}><X size={17} /></button>
             </div>
             {lightboxItem.photos && lightboxItem.photos.length > 0 ? (
               lightboxItem.photos.map((p, i) => (

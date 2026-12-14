@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Check, Cloud, CloudOff, Copy, MessageSquare, Plus, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Calendar, Check, Cloud, CloudOff, Copy, MessageSquare, Plus, Trash2, X } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 
 export type CustomSmsTemplate = {
@@ -7,6 +7,9 @@ export type CustomSmsTemplate = {
   name: string;
   body: string;
 };
+
+export type DayPresetKey = '오늘' | '내일' | '모레' | '다음주 월요일' | '일정일' | '직접선택' | '비워두기';
+export type TimeModeKey = '오전 중' | '오후 중' | '시간설정' | '비워두기';
 
 export const CUSTOM_SMS_STORAGE_KEY = 'sidenote_custom_sms_templates_v1';
 
@@ -57,6 +60,77 @@ export function cleanStoreNameForSms(rawName: string): string {
   return s || original || '가맹점';
 }
 
+const WEEKDAYS_KO = ['일', '월', '화', '수', '목', '금', '토'];
+
+function toYmd(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function addDays(base: Date, days: number): Date {
+  const d = new Date(base.getFullYear(), base.getMonth(), base.getDate());
+  d.setDate(d.getDate() + days);
+  return d;
+}
+
+function getNextMonday(base: Date): Date {
+  const dow = base.getDay(); // 0=일, 1=월, ..., 5=금, 6=토
+  const diff = dow === 0 ? 1 : 8 - dow;
+  return addDays(base, diff);
+}
+
+export function formatKoreanDate(ymd: string): string {
+  const parts = String(ymd || '').split('-').map(Number);
+  if (parts.length !== 3 || parts.some(isNaN)) return '';
+  const d = new Date(parts[0], parts[1] - 1, parts[2]);
+  if (isNaN(d.getTime())) return '';
+  return `${d.getMonth() + 1}월 ${d.getDate()}일(${WEEKDAYS_KO[d.getDay()]})`;
+}
+
+export function resolveDayWord(
+  preset: DayPresetKey,
+  useExactDate: boolean,
+  customDateYmd: string,
+  eventDateYmd?: string,
+  nowDate: Date = new Date()
+): string {
+  if (preset === '비워두기') return '';
+  if (preset === '직접선택') {
+    return formatKoreanDate(customDateYmd) || '';
+  }
+  if (preset === '일정일' && eventDateYmd) {
+    return formatKoreanDate(eventDateYmd) || '';
+  }
+  const todayD = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate());
+  if (preset === '오늘') {
+    return useExactDate ? `오늘(${formatKoreanDate(toYmd(todayD))})` : '오늘';
+  }
+  if (preset === '내일') {
+    const tmr = addDays(todayD, 1);
+    return useExactDate ? formatKoreanDate(toYmd(tmr)) : '내일';
+  }
+  if (preset === '모레') {
+    const dat = addDays(todayD, 2);
+    return useExactDate ? formatKoreanDate(toYmd(dat)) : '모레';
+  }
+  if (preset === '다음주 월요일') {
+    const mon = getNextMonday(todayD);
+    return useExactDate ? `다음주 월요일(${mon.getMonth() + 1}/${mon.getDate()})` : '다음주 월요일';
+  }
+  return '';
+}
+
+function cleanSmsSpacing(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => line.replace(/[ \t]{2,}/g, ' ').replace(/^[ \t]+/, ''))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function inferDefaultTplKey(workType?: string, note?: string): string {
   const s = `${workType || ''} ${note || ''}`;
   if (/폐업|회수|해지|철거/.test(s)) return '폐업회수';
@@ -66,53 +140,86 @@ function inferDefaultTplKey(workType?: string, note?: string): string {
   return '기본';
 }
 
-function buildBuiltinSmsText(tplKey: string, storeName: string, dayWord: string, timeWord: string): string {
-  const name = storeName.trim() || '가맹점';
-  if (tplKey === '폐업회수') {
-    return [
-      `${name} 대표님 하람아이앤씨입니다`,
-      `${dayWord} 장비회수 진행하도록 하겠습니다`,
-      `${timeWord} 방문 예정입니다.`,
-      `감사합니다.`
-    ].join('\n');
-  }
-  if (tplKey === '추가설치') {
-    return [
-      `${name} 대표님 하람아이앤씨입니다`,
-      `${dayWord} 멀티패드 회수 및 최신기기 교체건으로`,
-      `${timeWord} 방문하도록 하겠습니다.`,
-      `감사합니다.`
-    ].join('\n');
-  }
-  if (tplKey === '신규설치') {
-    return [
-      `${name} 대표님 하람아이앤씨입니다`,
-      `${dayWord} 신규 장비 설치 진행하도록 하겠습니다`,
-      `${timeWord} 방문 예정입니다.`,
-      `감사합니다.`
-    ].join('\n');
-  }
-  if (tplKey === 'AS') {
-    return [
-      `${name} 대표님 하람아이앤씨입니다`,
-      `${dayWord} 장비 점검(AS) 진행하도록 하겠습니다`,
-      `${timeWord} 방문 예정입니다.`,
-      `감사합니다.`
-    ].join('\n');
-  }
-  return [
-    `${name} 대표님 하람아이앤씨입니다`,
-    `${dayWord} 매장 방문 진행하도록 하겠습니다`,
-    `${timeWord} 방문 예정입니다.`,
-    `감사합니다.`
-  ].join('\n');
+function joinPrefix(prefix: string, rest: string): string {
+  return prefix.trim() ? `${prefix.trim()} ${rest}` : rest;
 }
 
-function applyTemplateVars(body: string, storeName: string, dayWord: string, timeWord: string): string {
-  return body
-    .replace(/\{상호\}/g, storeName.trim() || '가맹점')
-    .replace(/\{날짜\}/g, dayWord)
-    .replace(/\{시간\}/g, timeWord);
+function buildBuiltinSmsText(tplKey: string, storeName: string, dayWord: string, timeWord: string): string {
+  const name = storeName.trim() || '가맹점';
+  const d = dayWord.trim();
+  const t = timeWord.trim();
+  if (tplKey === '폐업회수') {
+    return cleanSmsSpacing(
+      [
+        `${name} 대표님 하람아이앤씨입니다`,
+        joinPrefix(d, '장비회수 진행하도록 하겠습니다'),
+        joinPrefix(t, '방문 예정입니다.'),
+        `감사합니다.`
+      ].join('\n')
+    );
+  }
+  if (tplKey === '추가설치') {
+    return cleanSmsSpacing(
+      [
+        `${name} 대표님 하람아이앤씨입니다`,
+        joinPrefix(d, '멀티패드 회수 및 최신기기 교체건으로'),
+        joinPrefix(t, '방문하도록 하겠습니다.'),
+        `감사합니다.`
+      ].join('\n')
+    );
+  }
+  if (tplKey === '신규설치') {
+    return cleanSmsSpacing(
+      [
+        `${name} 대표님 하람아이앤씨입니다`,
+        joinPrefix(d, '신규 장비 설치 진행하도록 하겠습니다'),
+        joinPrefix(t, '방문 예정입니다.'),
+        `감사합니다.`
+      ].join('\n')
+    );
+  }
+  if (tplKey === 'AS') {
+    return cleanSmsSpacing(
+      [
+        `${name} 대표님 하람아이앤씨입니다`,
+        joinPrefix(d, '장비 점검(AS) 진행하도록 하겠습니다'),
+        joinPrefix(t, '방문 예정입니다.'),
+        `감사합니다.`
+      ].join('\n')
+    );
+  }
+  return cleanSmsSpacing(
+    [
+      `${name} 대표님 하람아이앤씨입니다`,
+      joinPrefix(d, '매장 방문 진행하도록 하겠습니다'),
+      joinPrefix(t, '방문 예정입니다.'),
+      `감사합니다.`
+    ].join('\n')
+  );
+}
+
+const HARDCODED_DAY_RE = /(?:오늘(?:\([^)]*\))?|내일(?:\([^)]*\))?|모레(?:\([^)]*\))?|다음주\s*월요일(?:\([^)]*\))?|\d{1,2}월\s*\d{1,2}일(?:\([월화수목금토일]\))?)/;
+const HARDCODED_TIME_RE = /(?:오전\s*중|오후\s*중|(?:오전|오후)?\s*\d{1,2}시(?:\s*\d{1,2}분)?경?)/;
+
+export function applyTemplateVars(body: string, storeName: string, dayWord: string, timeWord: string): string {
+  const name = storeName.trim() || '가맹점';
+  const d = dayWord.trim();
+  const t = timeWord.trim();
+  let out = body.replace(/\{상호\}/g, name);
+
+  if (out.includes('{날짜}')) {
+    out = out.replace(/\{날짜\}/g, d);
+  } else {
+    out = out.replace(HARDCODED_DAY_RE, d);
+  }
+
+  if (out.includes('{시간}')) {
+    out = out.replace(/\{시간\}/g, t);
+  } else {
+    out = out.replace(HARDCODED_TIME_RE, t);
+  }
+
+  return cleanSmsSpacing(out);
 }
 
 const BUILTIN_TPLS = [
@@ -123,7 +230,7 @@ const BUILTIN_TPLS = [
   { key: '기본', label: '일반방문' }
 ];
 
-const SPECIFIC_TIMES = ['10시경', '11시경', '12시경', '13시경', '14시경', '15시경', '16시경', '17시경'];
+const SPECIFIC_TIMES = ['9시경', '10시경', '11시경', '12시경', '13시경', '14시경', '15시경', '16시경', '17시경', '18시경'];
 
 export type SmsModalProps = {
   rawStoreName: string;
@@ -132,7 +239,8 @@ export type SmsModalProps = {
   altPhone?: string;
   workType?: string;
   note?: string;
-  defaultDay?: '오늘' | '내일';
+  defaultDay?: string;
+  eventDate?: string;
   onClose: () => void;
 };
 
@@ -144,19 +252,36 @@ export function SmsModal({
   workType = '',
   note = '',
   defaultDay = '오늘',
+  eventDate = '',
   onClose
 }: SmsModalProps) {
   const mainPhone = phone || initialPhone || '';
   const cleanedName = cleanStoreNameForSms(rawStoreName);
+
+  const todayYmd = useMemo(() => toYmd(new Date()), []);
+  const tomorrowYmd = useMemo(() => toYmd(addDays(new Date(), 1)), []);
+  const hasDistinctEventDate = Boolean(eventDate && eventDate !== todayYmd && eventDate !== tomorrowYmd);
+  const eventDateLabel = useMemo(() => (eventDate ? formatKoreanDate(eventDate) : ''), [eventDate]);
+
+  const initialDayPreset: DayPresetKey = hasDistinctEventDate
+    ? '일정일'
+    : defaultDay === '내일'
+      ? '내일'
+      : '오늘';
+
   const [phoneInput, setPhoneInput] = useState(mainPhone || altPhone || '');
   const [storeName, setStoreName] = useState(cleanedName);
   const [tplKey, setTplKey] = useState(() => inferDefaultTplKey(workType, note));
   const [activeCustomId, setActiveCustomId] = useState<string | null>(null);
-  const [dayWord, setDayWord] = useState<'오늘' | '내일'>(defaultDay);
-  const [timeMode, setTimeMode] = useState<'오전 중' | '오후 중' | '특정시간'>('오후 중');
+  const [dayPreset, setDayPreset] = useState<DayPresetKey>(initialDayPreset);
+  const [useExactDate, setUseExactDate] = useState(false);
+  const [customDateYmd, setCustomDateYmd] = useState(() => eventDate || tomorrowYmd);
+  const [timeMode, setTimeMode] = useState<TimeModeKey>('오후 중');
   const [specificTime, setSpecificTime] = useState('11시경');
+
+  const initialDayWord = resolveDayWord(initialDayPreset, false, eventDate || tomorrowYmd, eventDate);
   const [body, setBody] = useState(() =>
-    buildBuiltinSmsText(inferDefaultTplKey(workType, note), cleanedName, defaultDay, '오후 중')
+    buildBuiltinSmsText(inferDefaultTplKey(workType, note), cleanedName, initialDayWord, '오후 중')
   );
   const [customTemplates, setCustomTemplates] = useState<CustomSmsTemplate[]>(() => loadCustomSmsTemplates());
   const [dbSynced, setDbSynced] = useState<'loading' | 'synced' | 'missing_table' | 'offline'>('loading');
@@ -165,7 +290,13 @@ export function SmsModal({
   const [newTplName, setNewTplName] = useState('');
   const [copied, setCopied] = useState(false);
 
-  const activeTimeWord = timeMode === '특정시간' ? (specificTime.trim() || '11시경') : timeMode;
+  const activeDayWord = resolveDayWord(dayPreset, useExactDate, customDateYmd, eventDate);
+  const activeTimeWord =
+    timeMode === '비워두기'
+      ? ''
+      : timeMode === '시간설정'
+        ? specificTime.trim()
+        : timeMode;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -219,7 +350,7 @@ export function SmsModal({
     nextTplKey: string,
     nextCustomId: string | null,
     nextStore: string,
-    nextDay: '오늘' | '내일',
+    nextDay: string,
     nextTime: string
   ) => {
     if (nextCustomId) {
@@ -235,28 +366,73 @@ export function SmsModal({
   const handleSelectBuiltin = (key: string) => {
     setTplKey(key);
     setActiveCustomId(null);
-    rebuildBody(key, null, storeName, dayWord, activeTimeWord);
+    rebuildBody(key, null, storeName, activeDayWord, activeTimeWord);
   };
 
   const handleSelectCustom = (tpl: CustomSmsTemplate) => {
     setActiveCustomId(tpl.id);
-    setBody(applyTemplateVars(tpl.body, storeName, dayWord, activeTimeWord));
+    setBody(applyTemplateVars(tpl.body, storeName, activeDayWord, activeTimeWord));
+  };
+
+  const handleDayPresetChange = (nextPreset: DayPresetKey) => {
+    setDayPreset(nextPreset);
+    const nextWord = resolveDayWord(nextPreset, useExactDate, customDateYmd, eventDate);
+    rebuildBody(tplKey, activeCustomId, storeName, nextWord, activeTimeWord);
+  };
+
+  const handleToggleExactDate = () => {
+    const nextExact = !useExactDate;
+    setUseExactDate(nextExact);
+    const nextWord = resolveDayWord(dayPreset, nextExact, customDateYmd, eventDate);
+    rebuildBody(tplKey, activeCustomId, storeName, nextWord, activeTimeWord);
+  };
+
+  const handleCustomDateChange = (ymd: string) => {
+    setCustomDateYmd(ymd);
+    setDayPreset('직접선택');
+    const nextWord = resolveDayWord('직접선택', useExactDate, ymd, eventDate);
+    rebuildBody(tplKey, activeCustomId, storeName, nextWord, activeTimeWord);
+  };
+
+  const handleTimeModeChange = (nextMode: TimeModeKey) => {
+    setTimeMode(nextMode);
+    const nextTime = nextMode === '비워두기' ? '' : nextMode === '시간설정' ? specificTime.trim() : nextMode;
+    rebuildBody(tplKey, activeCustomId, storeName, activeDayWord, nextTime);
+  };
+
+  const handleTimeInputPicker = (hhmm: string) => {
+    const parts = hhmm.split(':');
+    if (parts.length !== 2) return;
+    const h = parseInt(parts[0], 10);
+    const m = parseInt(parts[1], 10);
+    if (isNaN(h) || isNaN(m)) return;
+    const formatted = m === 0 ? `${h}시경` : `${h}시 ${m}분경`;
+    setTimeMode('시간설정');
+    setSpecificTime(formatted);
+    rebuildBody(tplKey, activeCustomId, storeName, activeDayWord, formatted);
   };
 
   const handleSaveCustomTemplate = async () => {
     const name = newTplName.trim();
     const text = body.trim();
     if (!name) {
-      alert('템플릿 이름을 입력해 주세요. (예: 도착 10분전, 서류 안내)');
+      alert('템플릿 이름을 입력해 주세요. (예: 멀티패드 교체, 도착 10분전)');
       return;
     }
     if (!text) {
       alert('저장할 문자 내용을 입력해 주세요.');
       return;
     }
-    const reusableBody = storeName.trim()
-      ? text.split(storeName.trim()).join('{상호}')
-      : text;
+    let reusableBody = text;
+    if (storeName.trim()) {
+      reusableBody = reusableBody.split(storeName.trim()).join('{상호}');
+    }
+    if (activeDayWord.trim() && !reusableBody.includes('{날짜}')) {
+      reusableBody = reusableBody.replace(activeDayWord.trim(), '{날짜}');
+    }
+    if (activeTimeWord.trim() && !reusableBody.includes('{시간}')) {
+      reusableBody = reusableBody.replace(activeTimeWord.trim(), '{시간}');
+    }
 
     setSavingBusy(true);
     try {
@@ -342,6 +518,9 @@ export function SmsModal({
     cursor: 'pointer'
   });
 
+  const nextMonDate = useMemo(() => getNextMonday(new Date()), []);
+  const nextMonShort = `${nextMonDate.getMonth() + 1}/${nextMonDate.getDate()}`;
+
   return (
     <div
       onClick={onClose}
@@ -360,9 +539,9 @@ export function SmsModal({
         onClick={(e) => e.stopPropagation()}
         style={{
           width: '100%',
-          maxWidth: 440,
+          maxWidth: 450,
           maxHeight: '90vh',
-          overflowY: 'auto',
+          overflow: 'hidden',
           background: '#fff',
           borderRadius: 14,
           boxShadow: '0 20px 50px rgba(0,0,0,0.28)',
@@ -370,9 +549,10 @@ export function SmsModal({
           flexDirection: 'column'
         }}
       >
-        {/* Header */}
+        {/* Sticky Header (X 버튼 1시 방향 상단 고정) */}
         <div
           style={{
+            flexShrink: 0,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -383,17 +563,17 @@ export function SmsModal({
             borderTopRightRadius: 14
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 800, fontSize: 14, color: '#0f172a' }}>
-            <MessageSquare size={15} color="#2563eb" />
-            <span>문자 초안 · {storeName}</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 800, fontSize: 14, color: '#0f172a', minWidth: 0 }}>
+            <MessageSquare size={15} color="#2563eb" style={{ flexShrink: 0 }} />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>문자 초안 · {storeName}</span>
           </div>
-          <button type="button" className="btn-ghost" onClick={onClose} style={{ padding: 4 }}>
-            <X size={16} />
+          <button type="button" className="btn-ghost" onClick={onClose} style={{ padding: 4, flexShrink: 0 }} title="닫기">
+            <X size={17} />
           </button>
         </div>
 
-        {/* Body */}
-        <div style={{ padding: 13, display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {/* Scrollable Body */}
+        <div style={{ flex: 1, overflowY: 'auto', padding: 13, display: 'flex', flexDirection: 'column', gap: 10 }}>
           {/* 받는번호 */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <span style={{ fontSize: 11, color: '#6b7280', width: 52, flexShrink: 0, fontWeight: 600 }}>받는번호</span>
@@ -425,7 +605,7 @@ export function SmsModal({
               onChange={(e) => {
                 const v = e.target.value;
                 setStoreName(v);
-                rebuildBody(tplKey, activeCustomId, v, dayWord, activeTimeWord);
+                rebuildBody(tplKey, activeCustomId, v, activeDayWord, activeTimeWord);
               }}
               placeholder="문자 호칭용 상호명"
               style={{ flex: 1, fontSize: 12, padding: '5px 8px' }}
@@ -435,7 +615,7 @@ export function SmsModal({
               onClick={() => {
                 const next = storeName === cleanedName ? rawStoreName : cleanedName;
                 setStoreName(next);
-                rebuildBody(tplKey, activeCustomId, next, dayWord, activeTimeWord);
+                rebuildBody(tplKey, activeCustomId, next, activeDayWord, activeTimeWord);
               }}
               style={{ fontSize: 11, padding: '4px 8px', borderRadius: 6, border: '1px solid #d1d5db', background: '#f9fafb' }}
             >
@@ -460,38 +640,47 @@ export function SmsModal({
             </div>
           </div>
 
-          {/* ★ 내 저장 템플릿 (DB 동기화) */}
-          <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 9, padding: '8px 9px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 5 }}>
-              <span style={{ fontSize: 11, fontWeight: 700, color: '#334155', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                ★ 내 저장 템플릿 ({customTemplates.length}개)
-                {dbSynced === 'synced' ? (
-                  <span style={{ fontSize: 10, color: '#059669', display: 'inline-flex', alignItems: 'center', gap: 2 }} title="PC·휴대폰 DB 자동 동기화 중">
-                    <Cloud size={11} /> 동기화
+          {/* 내 저장 템플릿 (Supabase DB 클라우드 동기화) */}
+          <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 10, padding: '8px 10px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6, gap: 6 }}>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 11, fontWeight: 700, color: '#334155' }}>
+                  ★ 내 저장 템플릿 ({customTemplates.length})
+                </span>
+                {dbSynced === 'synced' && (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, fontSize: 10, color: '#0f766e', background: '#ccfbf1', padding: '1px 6px', borderRadius: 999, fontWeight: 700 }}>
+                    <Cloud size={10} /> 기기 동기화
                   </span>
-                ) : dbSynced === 'missing_table' ? (
-                  <span style={{ fontSize: 10, color: '#d97706', display: 'inline-flex', alignItems: 'center', gap: 2 }} title="Supabase에서 sms_templates SQL 실행 필요">
-                    <CloudOff size={11} /> SQL 필요
+                )}
+                {dbSynced === 'missing_table' && (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, fontSize: 10, color: '#b45309', background: '#fef3c7', padding: '1px 6px', borderRadius: 999, fontWeight: 700 }}>
+                    <CloudOff size={10} /> SQL 실행 필요
                   </span>
-                ) : null}
-              </span>
+                )}
+                {dbSynced === 'offline' && (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, fontSize: 10, color: '#64748b', background: '#e2e8f0', padding: '1px 6px', borderRadius: 999, fontWeight: 600 }}>
+                    <CloudOff size={10} /> 로컬 캐시
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => setSavingTplOpen((v) => !v)}
                 style={{
-                  fontSize: 10,
-                  padding: '2px 7px',
+                  fontSize: 11,
+                  padding: '2px 8px',
                   borderRadius: 999,
-                  background: savingTplOpen ? '#1e293b' : '#eff6ff',
-                  color: savingTplOpen ? '#fff' : '#1d4ed8',
-                  border: '1px solid #bfdbfe',
+                  background: '#fff',
+                  border: '1px solid #cbd5e1',
+                  color: '#1d4ed8',
                   fontWeight: 700,
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: 3
+                  gap: 3,
+                  cursor: 'pointer'
                 }}
               >
-                <Plus size={10} /> 현재 문구 저장
+                <Plus size={11} /> 현재 문구 저장
               </button>
             </div>
 
@@ -502,27 +691,29 @@ export function SmsModal({
                   value={newTplName}
                   onChange={(e) => setNewTplName(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleSaveCustomTemplate();
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleSaveCustomTemplate();
+                    }
                   }}
-                  placeholder="템플릿 이름 (예: 도착 10분전, 커넥트 안내)"
-                  style={{ flex: 1, fontSize: 11, padding: '4px 7px' }}
-                  autoFocus
+                  placeholder="템플릿 이름 (예: 멀티패드 교체, 도착 10분전)"
+                  style={{ flex: 1, fontSize: 11, padding: '4px 8px', background: '#fff' }}
                 />
                 <button
                   type="button"
-                  className="btn-primary"
                   disabled={savingBusy}
                   onClick={handleSaveCustomTemplate}
-                  style={{ fontSize: 11, padding: '4px 9px' }}
+                  className="btn-primary"
+                  style={{ fontSize: 11, padding: '4px 10px' }}
                 >
-                  {savingBusy ? '...' : '저장'}
+                  {savingBusy ? '저장중' : '저장'}
                 </button>
               </div>
             )}
 
             {customTemplates.length === 0 ? (
               <div style={{ fontSize: 11, color: '#94a3b8' }}>
-                아래 문구를 수정한 뒤 [현재 문구 저장]을 누르면 PC·휴대폰 어디서나 꺼내 쓸 수 있습니다.
+                자주 쓰는 문구를 수정한 뒤 [+ 현재 문구 저장]을 누르면 PC·폰·지도에 자동 동기화됩니다.
               </div>
             ) : (
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
@@ -536,18 +727,18 @@ export function SmsModal({
                         alignItems: 'center',
                         gap: 3,
                         borderRadius: 999,
-                        padding: '3px 7px 3px 9px',
+                        padding: '3px 6px 3px 9px',
                         fontSize: 11,
-                        fontWeight: isAct ? 700 : 600,
                         background: isAct ? '#0f766e' : '#fff',
                         color: isAct ? '#fff' : '#0f172a',
-                        border: `1px solid ${isAct ? '#0f766e' : '#cbd5e1'}`
+                        border: `1px solid ${isAct ? '#0f766e' : '#cbd5e1'}`,
+                        fontWeight: isAct ? 700 : 500
                       }}
                     >
                       <button
                         type="button"
                         onClick={() => handleSelectCustom(tpl)}
-                        style={{ background: 'transparent', border: 'none', padding: 0, color: 'inherit', font: 'inherit', cursor: 'pointer' }}
+                        style={{ background: 'none', border: 'none', padding: 0, color: 'inherit', fontSize: 11, fontWeight: 'inherit', cursor: 'pointer' }}
                       >
                         {tpl.name}
                       </button>
@@ -555,14 +746,7 @@ export function SmsModal({
                         type="button"
                         onClick={() => handleDeleteCustomTemplate(tpl)}
                         title="템플릿 삭제"
-                        style={{
-                          background: 'transparent',
-                          border: 'none',
-                          padding: 1,
-                          color: isAct ? '#ccfbf1' : '#94a3b8',
-                          cursor: 'pointer',
-                          display: 'inline-flex'
-                        }}
+                        style={{ background: 'none', border: 'none', padding: 1, color: isAct ? '#ccfbf1' : '#94a3b8', cursor: 'pointer', display: 'inline-flex' }}
                       >
                         <Trash2 size={10} />
                       </button>
@@ -573,49 +757,101 @@ export function SmsModal({
             )}
           </div>
 
-          {/* 2) 날짜 & 3) 시간 */}
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            <div>
-              <div style={{ fontSize: 11, color: '#6b7280', marginBottom: 4, fontWeight: 600 }}>2) 방문 날짜</div>
-              <div style={{ display: 'flex', gap: 4 }}>
-                {(['오늘', '내일'] as const).map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    onClick={() => {
-                      setDayWord(d);
-                      rebuildBody(tplKey, activeCustomId, storeName, d, activeTimeWord);
-                    }}
-                    style={chipStyle(dayWord === d)}
-                  >
-                    {d}
-                  </button>
-                ))}
-              </div>
+          {/* 2) 방문 날짜 */}
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 5, gap: 6 }}>
+              <span style={{ fontSize: 11, color: '#6b7280', fontWeight: 600 }}>2) 방문 날짜</span>
+              <button
+                type="button"
+                onClick={handleToggleExactDate}
+                style={{
+                  fontSize: 10,
+                  padding: '2px 7px',
+                  borderRadius: 999,
+                  border: `1px solid ${useExactDate ? '#0f766e' : '#cbd5e1'}`,
+                  background: useExactDate ? '#ccfbf1' : '#fff',
+                  color: useExactDate ? '#0f766e' : '#475569',
+                  fontWeight: 700,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 3,
+                  cursor: 'pointer'
+                }}
+                title="내일 대신 '12월 15일(화)'처럼 날짜+요일로 표기"
+              >
+                <Calendar size={10} /> 날짜+요일 표기 {useExactDate ? 'ON' : 'OFF'}
+              </button>
             </div>
-
-            <div style={{ flex: 1, minWidth: 170 }}>
-              <div style={{ fontSize: 11, color: '#6b7280', marginBottom: 4, fontWeight: 600 }}>3) 방문 시간</div>
-              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                {(['오전 중', '오후 중', '특정시간'] as const).map((tm) => (
-                  <button
-                    key={tm}
-                    type="button"
-                    onClick={() => {
-                      setTimeMode(tm);
-                      const tw = tm === '특정시간' ? (specificTime.trim() || '11시경') : tm;
-                      rebuildBody(tplKey, activeCustomId, storeName, dayWord, tw);
-                    }}
-                    style={chipStyle(timeMode === tm)}
-                  >
-                    {tm}
-                  </button>
-                ))}
-              </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
+              {hasDistinctEventDate && (
+                <button
+                  type="button"
+                  onClick={() => handleDayPresetChange('일정일')}
+                  style={chipStyle(dayPreset === '일정일')}
+                >
+                  일정({eventDateLabel})
+                </button>
+              )}
+              {(['오늘', '내일', '모레'] as DayPresetKey[]).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => handleDayPresetChange(d)}
+                  style={chipStyle(dayPreset === d)}
+                >
+                  {d}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => handleDayPresetChange('다음주 월요일')}
+                style={chipStyle(dayPreset === '다음주 월요일')}
+              >
+                다음주 월({nextMonShort})
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDayPresetChange('비워두기')}
+                style={chipStyle(dayPreset === '비워두기')}
+              >
+                비워두기
+              </button>
+              <input
+                type="date"
+                value={customDateYmd}
+                onChange={(e) => handleCustomDateChange(e.target.value)}
+                title="직접 날짜 선택"
+                style={{
+                  fontSize: 11,
+                  padding: '2px 6px',
+                  borderRadius: 8,
+                  border: `1px solid ${dayPreset === '직접선택' ? '#2563eb' : '#d1d5db'}`,
+                  background: dayPreset === '직접선택' ? '#eff6ff' : '#fff',
+                  color: '#1e293b',
+                  height: 25
+                }}
+              />
             </div>
           </div>
 
-          {timeMode === '특정시간' && (
+          {/* 3) 방문 시간 */}
+          <div>
+            <div style={{ fontSize: 11, color: '#6b7280', marginBottom: 5, fontWeight: 600 }}>3) 방문 시간</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+              {(['오전 중', '오후 중', '시간설정', '비워두기'] as TimeModeKey[]).map((tm) => (
+                <button
+                  key={tm}
+                  type="button"
+                  onClick={() => handleTimeModeChange(tm)}
+                  style={chipStyle(timeMode === tm)}
+                >
+                  {tm === '시간설정' ? '시간 설정' : tm}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {timeMode === '시간설정' && (
             <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 8, padding: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
                 {SPECIFIC_TIMES.map((st) => (
@@ -624,7 +860,7 @@ export function SmsModal({
                     type="button"
                     onClick={() => {
                       setSpecificTime(st);
-                      rebuildBody(tplKey, activeCustomId, storeName, dayWord, st);
+                      rebuildBody(tplKey, activeCustomId, storeName, activeDayWord, st);
                     }}
                     style={chipStyle(specificTime === st)}
                   >
@@ -632,37 +868,55 @@ export function SmsModal({
                   </button>
                 ))}
               </div>
-              <input
-                type="text"
-                value={specificTime}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setSpecificTime(v);
-                  rebuildBody(tplKey, activeCustomId, storeName, dayWord, v.trim() || '11시경');
-                }}
-                placeholder="직접 입력 (예: 11시 30분경, 15시)"
-                style={{ fontSize: 12, padding: '4px 8px' }}
-              />
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <input
+                  type="text"
+                  value={specificTime}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setSpecificTime(v);
+                    rebuildBody(tplKey, activeCustomId, storeName, activeDayWord, v);
+                  }}
+                  placeholder="직접 입력 (예: 11시 30분경, 14시~15시)"
+                  style={{ flex: 1, fontSize: 12, padding: '4px 8px', background: '#fff' }}
+                />
+                <input
+                  type="time"
+                  onChange={(e) => handleTimeInputPicker(e.target.value)}
+                  title="시간 선택"
+                  style={{ fontSize: 11, padding: '3px 6px', borderRadius: 6, border: '1px solid #d1d5db', background: '#fff' }}
+                />
+              </div>
             </div>
           )}
 
-          {/* 4) 문자 내용 */}
+          {/* 4) 문자 본문 */}
           <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-              <span style={{ fontSize: 11, color: '#6b7280', fontWeight: 600 }}>4) 문자 내용 확인 및 수정</span>
-              <span style={{ fontSize: 10, color: '#94a3b8' }}>변수: {'{상호} {날짜} {시간}'}</span>
+            <div style={{ fontSize: 11, color: '#6b7280', marginBottom: 4, fontWeight: 600 }}>
+              4) 문자 내용 확인 및 수정 (자동 발송되지 않습니다)
             </div>
             <textarea
-              rows={5}
+              rows={6}
               value={body}
               onChange={(e) => setBody(e.target.value)}
-              style={{ width: '100%', fontSize: 12.5, lineHeight: 1.5, padding: '8px 9px', borderRadius: 8, border: '1px solid #cbd5e1', resize: 'vertical' }}
+              style={{ width: '100%', fontSize: 12, lineHeight: 1.55, padding: 8, borderRadius: 8, border: '1px solid #cbd5e1', resize: 'vertical' }}
             />
           </div>
         </div>
 
-        {/* Footer */}
-        <div style={{ display: 'flex', gap: 8, padding: '10px 13px', borderTop: '1px solid #e5e7eb', background: '#f8fafc', borderBottomLeftRadius: 14, borderBottomRightRadius: 14 }}>
+        {/* Sticky Footer */}
+        <div
+          style={{
+            flexShrink: 0,
+            display: 'flex',
+            gap: 8,
+            padding: '10px 13px',
+            borderTop: '1px solid #e5e7eb',
+            background: '#f8fafc',
+            borderBottomLeftRadius: 14,
+            borderBottomRightRadius: 14
+          }}
+        >
           <button
             type="button"
             onClick={handleCopy}
@@ -671,17 +925,18 @@ export function SmsModal({
               padding: '8px 10px',
               borderRadius: 8,
               border: '1px solid #cbd5e1',
-              background: '#fff',
-              color: '#0f172a',
+              background: copied ? '#dcfce7' : '#fff',
+              color: copied ? '#15803d' : '#1e293b',
               fontWeight: 700,
               fontSize: 12,
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
-              gap: 5
+              gap: 5,
+              cursor: 'pointer'
             }}
           >
-            {copied ? <Check size={13} color="#16a34a" /> : <Copy size={13} />}
+            {copied ? <Check size={14} /> : <Copy size={14} />}
             {copied ? '복사됨!' : '문구 복사'}
           </button>
           <button
@@ -700,7 +955,7 @@ export function SmsModal({
               gap: 5
             }}
           >
-            <MessageSquare size={13} /> 문자앱 열기
+            📱 문자앱 열기
           </button>
         </div>
       </div>

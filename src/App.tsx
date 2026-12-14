@@ -497,7 +497,7 @@ export default function App() {
   const trashModal = showTrash && (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(17,24,39,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 14, zIndex: 9998 }} onClick={() => setShowTrash(false)}>
       <div className="card" style={{ width: '100%', maxWidth: 400, maxHeight: '78vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }} onClick={(e) => e.stopPropagation()}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div style={{ position: 'sticky', top: -12, zIndex: 25, background: '#fff', margin: '-12px -12px 0 -12px', padding: '12px 12px 10px 12px', borderBottom: '1px solid #f1f5f9', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <strong style={{ fontSize: 14, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <RotateCcw size={15} color="var(--accent)" /> 최근 삭제 복구 ({trashItems.length}/5)
           </strong>

@@ -63,7 +63,7 @@ type WorkRecord = {
   companies?: { name: string; mobile?: string | null; tel?: string | null } | null;
 };
 
-type Company = { id: string; name: string; biz_no?: string; mobile?: string | null; tel?: string | null };
+type Company = { id: string; name: string; biz_no?: string; owner_name?: string | null; address?: string | null; mobile?: string | null; tel?: string | null; lat?: number | null; lng?: number | null; van?: string | null };
 type CachedDailyWeather = { date: string; code: number; tMin: number; tMax: number; windMax: number; precipProb: number };
 
 type ParsedRouteStop = {
@@ -308,13 +308,15 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
 
   const [copiedWeekly, setCopiedWeekly] = useState(false);
   const [copiedBizKey, setCopiedBizKey] = useState<string | null>(null);
+  const [copiedAddrKey, setCopiedAddrKey] = useState<string | null>(null);
   const [smsTarget, setSmsTarget] = useState<{
     rawStoreName: string;
     phone?: string;
     altPhone?: string;
     workType?: string;
     note?: string;
-    defaultDay?: '오늘' | '내일';
+    defaultDay?: string;
+    eventDate?: string;
   } | null>(null);
   const [exportingExcel, setExportingExcel] = useState(false);
 
@@ -332,7 +334,7 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
   const loadCompanies = async () => {
     try {
       if (!navigator.onLine) throw new Error('offline');
-      const data = await fetchAllRows<Company>('companies', 'id, name, biz_no, mobile, tel', 'name', true);
+      const data = await fetchAllRows<Company>('companies', 'id, name, biz_no, owner_name, address, mobile, tel, lat, lng, van', 'name', true);
       saveReadCache('companies_lite', data);
       setCompanies(data);
     } catch {
@@ -1006,6 +1008,43 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
     }
   };
 
+  const copyAddrInline = async (key: string, addr: string) => {
+    try {
+      await navigator.clipboard.writeText(addr);
+      setCopiedAddrKey(key);
+      setTimeout(() => setCopiedAddrKey((prev) => (prev === key ? null : prev)), 1400);
+    } catch {
+      // ignore
+    }
+  };
+
+  const getStopNavUrls = (name: string, comp?: Company) => {
+    const encName = encodeURIComponent(name || comp?.name || '목적지');
+    const lat = comp?.lat;
+    const lng = comp?.lng;
+    const addr = (comp?.address || '').trim();
+    if (lat != null && lng != null) {
+      return {
+        hasCoords: true,
+        kakao: `https://map.kakao.com/link/to/${encName},${lat},${lng}`,
+        naver: `https://map.naver.com/p/directions/-/${lng},${lat},${encName}/-/car`,
+        tmap: `tmap://route?goalname=${encName}&goalx=${lng}&goaly=${lat}`,
+        roadview: `https://map.kakao.com/link/roadview/${lat},${lng}`
+      };
+    }
+    if (addr) {
+      const encAddr = encodeURIComponent(addr);
+      return {
+        hasCoords: false,
+        kakao: `https://map.kakao.com/link/search/${encAddr}`,
+        naver: `https://map.naver.com/p/search/${encAddr}`,
+        tmap: `tmap://search?name=${encAddr}`,
+        roadview: ''
+      };
+    }
+    return null;
+  };
+
   const openFieldReportForStore = (storeName: string, explicitCompanyId?: string | null, workTypeHint?: string, noteHint?: string) => {
     let cid = explicitCompanyId || '';
     if (!cid && storeName) {
@@ -1559,7 +1598,8 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                                               altPhone: secondaryPhone,
                                               workType: st.workType,
                                               note: st.note,
-                                              defaultDay: smsDay
+                                              defaultDay: smsDay,
+                                              eventDate: ev.event_date
                                             })
                                           }
                                           style={{ fontSize: 10, padding: '3px 7px', borderRadius: 999, background: '#eff6ff', color: '#1d4ed8', border: '1px solid #93c5fd', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 3 }}
@@ -1576,8 +1616,8 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                                         </button>
                                       </div>
                                     </div>
-                                    {(primaryPhone || bizDisplay) && (
-                                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, fontSize: 11, color: '#475569', paddingLeft: 14 }}>
+                                    {(primaryPhone || bizDisplay || matchedComp?.owner_name || matchedComp?.van) && (
+                                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 7, fontSize: 11, color: '#475569', paddingLeft: 14 }}>
                                         {primaryPhone && (
                                           <a
                                             href={`tel:${primaryPhone.replace(/[^0-9+]/g, '')}`}
@@ -1594,6 +1634,11 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                                           >
                                             ({secondaryPhone})
                                           </a>
+                                        )}
+                                        {matchedComp?.owner_name && (
+                                          <span style={{ fontSize: 11, color: '#334155', fontWeight: 600 }}>
+                                            👤 {matchedComp.owner_name}
+                                          </span>
                                         )}
                                         {bizDisplay && (
                                           <button
@@ -1617,8 +1662,78 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                                             <Building2 size={10} /> {copiedBizKey === bizKey ? '✓ 복사됨' : bizDisplay}
                                           </button>
                                         )}
+                                        {matchedComp?.van && (
+                                          <span style={{ fontSize: 10, padding: '1px 5px', borderRadius: 4, background: '#eef2ff', color: '#4338ca', fontWeight: 700 }}>
+                                            {matchedComp.van}
+                                          </span>
+                                        )}
                                       </div>
                                     )}
+                                    {matchedComp?.address && (
+                                      <div style={{ paddingLeft: 14 }}>
+                                        <button
+                                          type="button"
+                                          onClick={() => copyAddrInline(bizKey, matchedComp.address || '')}
+                                          style={{
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: 3,
+                                            fontSize: 10.5,
+                                            color: copiedAddrKey === bizKey ? '#15803d' : '#64748b',
+                                            background: copiedAddrKey === bizKey ? '#dcfce7' : 'transparent',
+                                            border: 'none',
+                                            padding: copiedAddrKey === bizKey ? '1px 6px' : 0,
+                                            borderRadius: 4,
+                                            cursor: 'pointer',
+                                            textAlign: 'left'
+                                          }}
+                                          title="주소 복사"
+                                        >
+                                          <MapPin size={10} style={{ flexShrink: 0 }} />
+                                          <span>{copiedAddrKey === bizKey ? '✓ 주소 복사됨' : matchedComp.address}</span>
+                                        </button>
+                                      </div>
+                                    )}
+                                    {(() => {
+                                      const nav = getStopNavUrls(st.name, matchedComp);
+                                      if (!nav) return null;
+                                      return (
+                                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, paddingLeft: 14, marginTop: 1 }}>
+                                          <a
+                                            href={nav.tmap}
+                                            style={{ fontSize: 10.5, fontWeight: 800, padding: '3px 8px', borderRadius: 6, background: '#2563eb', color: '#fff', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                                          >
+                                            티맵
+                                          </a>
+                                          <a
+                                            href={nav.kakao}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            style={{ fontSize: 10.5, fontWeight: 800, padding: '3px 8px', borderRadius: 6, background: '#fee500', color: '#191919', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                                          >
+                                            카카오 길찾기
+                                          </a>
+                                          <a
+                                            href={nav.naver}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            style={{ fontSize: 10.5, fontWeight: 800, padding: '3px 8px', borderRadius: 6, background: '#03c75a', color: '#fff', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                                          >
+                                            네이버 길찾기
+                                          </a>
+                                          {nav.roadview && (
+                                            <a
+                                              href={nav.roadview}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              style={{ fontSize: 10.5, fontWeight: 700, padding: '3px 8px', borderRadius: 6, background: '#f1f5f9', color: '#334155', border: '1px solid #cbd5e1', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                                            >
+                                              👁️ 로드뷰
+                                            </a>
+                                          )}
+                                        </div>
+                                      );
+                                    })()}
                                     {matchedRecs.length > 0 && (
                                       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 2, paddingTop: 4, borderTop: '1px dashed #bbf7d0' }}>
                                         {matchedRecs.map((mr) => {
@@ -1815,6 +1930,7 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
           workType={smsTarget.workType}
           note={smsTarget.note}
           defaultDay={smsTarget.defaultDay}
+          eventDate={smsTarget.eventDate}
           onClose={() => setSmsTarget(null)}
         />
       )}
