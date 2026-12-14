@@ -31,12 +31,30 @@ export function saveCustomSmsTemplates(list: CustomSmsTemplate[]) {
 }
 
 export function cleanStoreNameForSms(rawName: string): string {
-  let s = String(rawName || '').trim();
-  s = s.replace(/^\s*(?:\([A-Za-z0-9가-힣,.\s-]{1,8}\)\s*)+/, '');
-  s = s.replace(/\s*\(구\s*[,.\s][^)]*\)/g, '');
+  const original = String(rawName || '').trim();
+  if (!original) return '가맹점';
+  let s = original;
+  // 1) 앞쪽 괄호 태그 반복 제거: (N), (T), (K), (O), (주), [토스], [폐업], 【...】, <...> 등
+  s = s.replace(/^(\s*[\(\[\{【<（［][^)\]\}>】）］]*[\)\]\}>】）］]\s*)+/g, '');
+  // 2) 앞쪽 법인명 접두어 제거
+  s = s.replace(/^(주식회사|유한회사|합자회사|합명회사|사단법인|재단법인|농업회사법인|영농조합법인|㈜|㈲)\s*/g, '');
+  // 2-b) 법인명 접두어 뒤 앞쪽 괄호 태그 한 번 더 제거
+  s = s.replace(/^(\s*[\(\[\{【<（［][^)\]\}>】）］]*[\)\]\}>】）］]\s*)+/g, '');
+  // 3) 뒤쪽 괄호 부가정보 반복 제거: (RH)(K), (명일동), (KOKIRI), (폐업), (구,...), (신), (1층), [회수] 등
+  s = s.replace(/(\s*[\(\[\{【<（［][^)\]\}>】）］]*[\)\]\}>】）］]\s*)+$/g, '');
+  // 4) 뒤쪽 법인명 접미어 제거
+  s = s.replace(/\s*(주식회사|유한회사|㈜|㈲)$/g, '');
+  // 5) 뒤쪽 하이픈/언더바 상태 표기 제거 (예: " - 폐업", "_폐업", "_N")
+  s = s.replace(/\s*[-_/]\s*(폐업|회수|신규|이관|철거|보류|중지|N|T|K)$/i, '');
+  // 6) 상태 표기 제거 후 남은 뒤쪽 괄호 재정리
+  s = s.replace(/(\s*[\(\[\{【<（［][^)\]\}>】）］]*[\)\]\}>】）］]\s*)+$/g, '');
+  // 7) 중간 (주) / 주식회사 표기 정리
   s = s.replace(/\s*\(주\)|\s*주식회사\s*/g, ' ');
   s = s.replace(/\s+/g, ' ').trim();
-  return s || String(rawName || '').trim() || '가맹점';
+  if (!s) {
+    s = original.replace(/^[\(\[\{【<（［]+|[\)\]\}>】）］]+$/g, '').trim();
+  }
+  return s || original || '가맹점';
 }
 
 function inferDefaultTplKey(workType?: string, note?: string): string {
