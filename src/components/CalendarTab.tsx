@@ -329,6 +329,7 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
   const [expandedStopInfo, setExpandedStopInfo] = useState<Record<string, boolean>>({});
   const [prepChecked, setPrepChecked] = useState<Record<string, boolean>>({});
   const [copiedPrepEvId, setCopiedPrepEvId] = useState<string | null>(null);
+  const [memoPrepRules, setMemoPrepRules] = useState<{ trigger: string; item: string }[]>([]);
   const [smsTarget, setSmsTarget] = useState<{
     rawStoreName: string;
     phone?: string;
@@ -422,7 +423,26 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
   };
 
   const loadEquipments = async () => {
-    setEquipments(await fetchEquipmentsCached());
+    const list = await fetchEquipmentsCached();
+    setEquipments(list);
+    try {
+      const { data } = await supabase.from('memos').select('content').limit(100);
+      if (Array.isArray(data)) {
+        const parsed: { trigger: string; item: string }[] = [];
+        for (const row of data) {
+          const text = String(row.content || '');
+          for (const rawLine of text.split(/\r?\n/)) {
+            const m = rawLine.trim().match(/^([A-Za-z0-9가-힣._/-]{2,24})\s*(?:=>|->|→)\s*(.+)$/);
+            if (m && m[1] && m[2]) {
+              parsed.push({ trigger: m[1].trim(), item: m[2].trim() });
+            }
+          }
+        }
+        setMemoPrepRules(parsed);
+      }
+    } catch {
+      // ignore offline
+    }
   };
 
   useEffect(() => {
@@ -834,15 +854,24 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
           } else {
             lines.push(`  - ${wt}${comp}`);
             for (const sl of summaryLines) {
-              if (sl.trim()) lines.push(`      ${sl}`);
+              const trimmed = sl.trim();
+              if (!trimmed) continue;
+              // 값이 비어 있는 항목("특이사항 :", "메모 :" 등)은 보고서에서 깔끔하게 생략
+              if (/^(?:특이사항|비고|메모)\s*[:：]\s*$/.test(trimmed)) continue;
+              lines.push(`      ${trimmed}`);
             }
           }
         }
       }
 
-      if (dayEvs.length > 0) {
+      // 해당 날짜에 현장보고(업무기록)가 이미 있으면 중복되는 [방문 경로] 일정은 제외 (예정일 경로 및 일반 일정은 유지)
+      const filteredDayEvs = dayRecs.length > 0
+        ? dayEvs.filter((ev) => !ev.title.includes('[방문 경로]'))
+        : dayEvs;
+
+      if (filteredDayEvs.length > 0) {
         lines.push('  [일정 · 조치내역]');
-        for (const ev of dayEvs) {
+        for (const ev of filteredDayEvs) {
           totalEv++;
           if (ev.done) doneEv++;
           const status = ev.done ? '[완료]' : '[예정]';
@@ -852,7 +881,9 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
           if (ev.memo && ev.memo.trim()) {
             const memoLines = ev.memo.split(/\r?\n/);
             for (const ml of memoLines) {
-              if (ml.trim()) lines.push(`      ${ml}`);
+              const trimmed = ml.trim();
+              if (!trimmed || trimmed.startsWith('🗺️ http')) continue;
+              lines.push(`      ${trimmed}`);
             }
           }
         }
@@ -1061,15 +1092,40 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
         kakao: `https://map.kakao.com/link/search/${encAddr}`,
         naver: `https://map.naver.com/p/search/${encAddr}`,
         tmap: `tmap://search?name=${encAddr}`,
-        roadview: ''
+        roadview: `https://map.kakao.com/link/search/${encAddr}`
       };
     }
     return null;
   };
 
-  const buildPrepChecklist = (stopsList: ParsedRouteStop[]) => {
-    const counts = new Map<string, number>();
-    const addCount = (label: string) => counts.set(label, (counts.get(label) || 0) + 1);
+  const getEquipmentPrepRules = () => {
+    const rules: { trigger: string; item: string }[] = [
+      { trigger: 'T-1000', item: '6핀 to 4핀 멀티패드용 케이블' },
+      { trigger: 'T1000', item: '6핀 to 4핀 멀티패드용 케이블' },
+    ];
+    // [장비] 탭 스펙메모에서 "준비물: ...", "필수: ...", "케이블: ..." 자동 연동
+    for (const eq of equipments) {
+      const memo = String(eq.spec_memo || '');
+      if (!memo) continue;
+      for (const line of memo.split(/\r?\n/)) {
+        const m = line.trim().match(/^(?:준비물|필수|부품|케이블)\s*[:：]\s*(.+)$/);
+        if (m && m[1]) {
+          const item = m[1].trim();
+          rules.push({ trigger: eq.model_code, item });
+          for (const al of eq.aliases || []) {
+            if (al) rules.push({ trigger: al, item });
+          }
+        }
+      }
+    }
+    // [메모] 탭에서 "모델명 => 준비물" 또는 "모델명 -> 준비물" 형식 자동 연동
+    for (const r of memoPrepRules) {
+      rules.push(r);
+    }
+    return rules;
+  };
+
+  const getStorePrepDetails = (st: ParsedRouteStop, comp?: Company) => {
     const EQUIP_PATTERNS: [RegExp, string][] = [
       [/네이버\s*커넥트|npay\s*connect/i, '네이버 커넥트'],
       [/토스\s*프론트|토스\s*2|toss\s*front|toss\s*2/i, '토스 프론트/토스2'],
@@ -1093,28 +1149,70 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
       [/사업자\s*등록증/, '사업자등록증'],
       [/통장\s*사본/, '통장사본'],
     ];
-    for (const st of stopsList) {
-      const fullNote = st.note || '';
-      // 괄호 안 기존 사용 장비 설명("(포스, NC-8000 사용중)" 등)은 신규 출고 품목 집계에서 제외
-      const targetPart = fullNote.replace(/\([^)]*\)/g, ' ');
-      for (const [re, label] of EQUIP_PATTERNS) {
-        if (re.test(targetPart)) addCount(label);
-      }
-      if (/회수|폐업|철거/.test(st.workType || '') || /회수/.test(targetPart)) {
-        addCount('장비 회수 확인');
-      }
-      for (const [re, label] of DOC_PATTERNS) {
-        if (re.test(fullNote)) addCount(label);
+    const fullNote = st.note || '';
+    const targetPart = fullNote.replace(/\([^)]*\)/g, ' ');
+    const packItems: string[] = [];
+    for (const [re, label] of EQUIP_PATTERNS) {
+      if (re.test(targetPart) && !packItems.includes(label)) packItems.push(label);
+    }
+    if ((/회수|폐업|철거/.test(st.workType || '') || /회수/.test(targetPart)) && !packItems.includes('장비 회수 확인')) {
+      packItems.push('장비 회수 확인');
+    }
+    for (const [re, label] of DOC_PATTERNS) {
+      if (re.test(fullNote) && !packItems.includes(label)) packItems.push(label);
+    }
+
+    // 기존 설치장비 + 메모 전체에서 연계 부품/케이블 규칙 매칭 (예: T-1000 -> 6핀 to 4핀 멀티패드용 케이블)
+    const installedText = (comp?.installed_equipments || []).map((e) => e.name).join(' ');
+    const matchTarget = `${fullNote} ${installedText}`.replace(/[-\s]/g, '').toLowerCase();
+    const extraParts: string[] = [];
+    for (const rule of getEquipmentPrepRules()) {
+      const key = rule.trigger.replace(/[-\s]/g, '').toLowerCase();
+      if (key.length >= 2 && matchTarget.includes(key)) {
+        const tag = `${rule.item} (${rule.trigger})`;
+        if (!extraParts.some((x) => x.startsWith(rule.item))) {
+          extraParts.push(tag);
+        }
       }
     }
-    return Array.from(counts.entries()).map(([label, count]) => ({ label, count }));
+    return { packItems, extraParts };
   };
 
-  const copyPrepChecklist = async (evId: string, dateStr: string, items: { label: string; count: number }[]) => {
-    if (items.length === 0) return;
-    const lines = [`[${dateStr} 출발 전 준비물 체크리스트]`];
-    for (const it of items) {
-      lines.push(`☐ ${it.label} ×${it.count}`);
+  const buildPrepChecklist = (enriched: { st: ParsedRouteStop; matchedComp?: Company }[]) => {
+    const counts = new Map<string, number>();
+    const addCount = (label: string) => counts.set(label, (counts.get(label) || 0) + 1);
+    const byStore: { order: number; name: string; packItems: string[]; extraParts: string[] }[] = [];
+    for (const item of enriched) {
+      const { packItems, extraParts } = getStorePrepDetails(item.st, item.matchedComp);
+      for (const p of packItems) addCount(p);
+      for (const e of extraParts) addCount(`🔌 ${e}`);
+      if (packItems.length > 0 || extraParts.length > 0) {
+        byStore.push({ order: item.st.order, name: item.st.name, packItems, extraParts });
+      }
+    }
+    return {
+      totals: Array.from(counts.entries()).map(([label, count]) => ({ label, count })),
+      byStore
+    };
+  };
+
+  const copyPrepChecklist = async (
+    evId: string,
+    dateStr: string,
+    prepData: { totals: { label: string; count: number }[]; byStore: { order: number; name: string; packItems: string[]; extraParts: string[] }[] }
+  ) => {
+    if (prepData.totals.length === 0 && prepData.byStore.length === 0) return;
+    const lines = [`[${dateStr} 출발 전 준비물 (업체별)]`, ''];
+    for (const s of prepData.byStore) {
+      lines.push(`${s.order}. ${s.name}`);
+      if (s.packItems.length > 0) lines.push(`   - 준비물: ${s.packItems.join(', ')}`);
+      if (s.extraParts.length > 0) lines.push(`   - 🔌 필수부품: ${s.extraParts.join(', ')}`);
+    }
+    if (prepData.totals.length > 0) {
+      lines.push('', '[총 합산]');
+      for (const it of prepData.totals) {
+        lines.push(`☐ ${it.label} ×${it.count}`);
+      }
     }
     try {
       await navigator.clipboard.writeText(lines.join('\n'));
@@ -1656,7 +1754,7 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                             const totalCount = enrichedStops.length;
                             const pct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
                             const nextOrder = enrichedStops.find((x) => !x.isDone)?.st.order ?? null;
-                            const prepItems = buildPrepChecklist(stops);
+                            const prepData = buildPrepChecklist(enrichedStops);
                             const smsDay = ev.event_date === today ? '오늘' : '내일';
                             const openBatchSms = () => {
                               const q: SmsQueueItem[] = enrichedStops.map((x) => ({
@@ -1703,8 +1801,8 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                                 </div>
                               </div>
 
-                              {/* 5) 출발 전 준비물 체크리스트 */}
-                              {prepItems.length > 0 && (
+                              {/* 5) 출발 전 준비물 체크리스트 (업체별 복사 + 모델 연계 부품 자동 표시) */}
+                              {prepData.totals.length > 0 && (
                                 <div style={{ padding: '6px 8px', borderRadius: 8, background: '#fffbeb', border: '1px solid #fde68a', display: 'flex', flexDirection: 'column', gap: 5 }}>
                                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                                     <span style={{ fontSize: 11, fontWeight: 800, color: '#92400e', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
@@ -1712,14 +1810,14 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                                     </span>
                                     <button
                                       type="button"
-                                      onClick={() => copyPrepChecklist(ev.id, ev.event_date, prepItems)}
+                                      onClick={() => copyPrepChecklist(ev.id, ev.event_date, prepData)}
                                       style={{ fontSize: 10, padding: '2px 7px', borderRadius: 999, background: copiedPrepEvId === ev.id ? '#dcfce7' : '#fff', color: copiedPrepEvId === ev.id ? '#15803d' : '#92400e', border: '1px solid #fcd34d', fontWeight: 700, cursor: 'pointer' }}
                                     >
-                                      {copiedPrepEvId === ev.id ? '✓ 복사됨' : '📋 준비물 복사'}
+                                      {copiedPrepEvId === ev.id ? '✓ 업체별 복사됨' : '📋 업체별 준비물 복사'}
                                     </button>
                                   </div>
                                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                                    {prepItems.map((it) => {
+                                    {prepData.totals.map((it) => {
                                       const pk = `${ev.id}-${it.label}`;
                                       const checked = !!prepChecked[pk];
                                       return (
@@ -1754,6 +1852,7 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                                 const eqList = matchedComp?.installed_equipments || [];
                                 const asList = matchedComp?.support_history || [];
                                 const hasDetailInfo = eqList.length > 0 || asList.length > 0;
+                                const storeExtraParts = getStorePrepDetails(st, matchedComp).extraParts;
                                 const isDetailOpen = !!expandedStopInfo[bizKey];
                                 return (
                                   <div
@@ -1931,6 +2030,15 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                                         </div>
                                       );
                                     })()}
+                                    {storeExtraParts.length > 0 && (
+                                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, paddingLeft: 14 }}>
+                                        {storeExtraParts.map((ep, epi) => (
+                                          <span key={epi} style={{ fontSize: 10.5, fontWeight: 800, padding: '2px 7px', borderRadius: 6, background: '#fff7ed', color: '#c2410c', border: '1px solid #fdba74' }}>
+                                            🔌 필수부품: {ep}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    )}
                                     {/* 3) 기존 설치장비 · 최근 A/S 이력 바로 펼치기 */}
                                     {hasDetailInfo && (
                                       <div style={{ paddingLeft: 14, marginTop: 1 }}>
