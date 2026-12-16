@@ -254,7 +254,7 @@ function buildBuiltinSmsText(
   const d = dayWord.trim();
   const t = timeWord.trim();
   const dt = [d, t].filter(Boolean).join(' ') || '일정 협의';
-  const honorific = extra?.honorific || '사장님';
+  const honorific = extra?.honorific || '대표님';
   if (tplKey === '사전안내_서류' || tplKey === '사전안내') {
     const devText = formatDevicesText(extra?.devices || ['naver', 'toss']);
     const docs = extra?.docs && extra.docs.length > 0 ? extra.docs : (['biz_reg', 'id_card'] as SmsDocKey[]);
@@ -307,7 +307,7 @@ function buildBuiltinSmsText(
     const etaPart = t ? `${t} 도착 예정이며, ` : '잠시 후 도착 예정이며, ';
     return cleanSmsSpacing(
       [
-        `안녕하십니까, ${name} 사장님!`,
+        `안녕하십니까, ${name} ${honorific}!`,
         '(주)하람아이앤씨 기술지원팀 허윤호 과장입니다.',
         `안내드린 [${devText} 무상 추가 지원] 방문을 위해 지금 매장으로 이동 중입니다.`,
         `${etaPart}결제 중단 없이 신속히 진행해 드리겠습니다.`,
@@ -522,7 +522,7 @@ export function SmsModal({
   const [specificTime, setSpecificTime] = useState('11시경');
   const [selectedDevices, setSelectedDevices] = useState<SmsDeviceKey[]>(() => inferDevicesFromNote(curNote));
   const [selectedDocs, setSelectedDocs] = useState<SmsDocKey[]>(() => inferDocsFromNote(curNote));
-  const [honorific, setHonorific] = useState<SmsHonorificKey>('사장님');
+  const [honorific, setHonorific] = useState<SmsHonorificKey>('대표님');
 
   const initialDayWord = resolveDayWord(initialDayPreset, false, eventDate || tomorrowYmd, eventDate);
   const [body, setBody] = useState(() => {
@@ -1363,7 +1363,7 @@ export function SmsModal({
                 <span style={{ fontSize: 11, color: '#0369a1', fontWeight: 700 }}>설치기기 선택</span>
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                   <span style={{ fontSize: 10, color: '#64748b' }}>호칭:</span>
-                  {(['사장님', '대표님'] as SmsHonorificKey[]).map((h) => (
+                  {(['대표님', '사장님'] as SmsHonorificKey[]).map((h) => (
                     <button
                       key={h}
                       type="button"
