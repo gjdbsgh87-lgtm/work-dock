@@ -1273,11 +1273,14 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
       });
       if (matched) cid = matched.id;
     }
+    const cleanedNote = (noteHint || '')
+      .replace(/⏰\s*\d{1,2}:\d{2}\s*~\s*\d{1,2}:\d{2}(?:\s*\((?:오전|오후)\))?\s*(?:\/\s*)?/g, '')
+      .trim();
     setFieldReportInit({
       companyId: cid,
       companyName: storeName,
-      taskKind: inferTaskKind(workTypeHint, noteHint),
-      note: noteHint || ''
+      taskKind: inferTaskKind(workTypeHint, cleanedNote),
+      note: cleanedNote
     });
   };
 

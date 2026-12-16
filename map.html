@@ -1268,7 +1268,7 @@
         </div>
 
         <div style="display:flex; align-items:center; gap:8px; padding:7px 9px; border-radius:9px; background:rgba(15,23,42,0.5); border:1px solid var(--border);">
-          <img src="/haram-business-card.jpg" alt="하람아이앤씨 명함" style="width:54px; height:32px; object-fit:cover; border-radius:4px; border:1px solid var(--border); flex-shrink:0;" />
+          <img src="/haram-business-card.jpg?v=701" alt="하람아이앤씨 명함" style="width:54px; height:32px; object-fit:cover; border-radius:4px; border:1px solid var(--border); flex-shrink:0;" />
           <div style="flex:1; min-width:0;">
             <div style="font-size:11px; font-weight:700; color:#f8fafc;">하람아이앤씨 명함</div>
             <div style="font-size:10px; color:var(--muted);">복사 후 문자창에 바로 붙여넣기</div>
@@ -3339,35 +3339,6 @@
           }
         }
 
-        // 4) 음식점·카페 점심피크(11:30~13:30) 회피 보정 (AI 없이 순수 알고리즘, 최소 거리 증가 순으로 교환)
-        if (routeTimePrefs.avoidFoodLunch && countFoodLunchConflicts(startPt, slots) > 0) {
-          let guard = 0;
-          while (guard < 10) {
-            guard++;
-            const curConf = countFoodLunchConflicts(startPt, slots);
-            if (curConf === 0) break;
-            let bestPair = null;
-            let bestConf = curConf;
-            let bestDist = Infinity;
-            for (let a = 0; a < freeIndices.length - 1; a++) {
-              for (let b = a + 1; b < freeIndices.length; b++) {
-                const i = freeIndices[a];
-                const j = freeIndices[b];
-                [slots[i], slots[j]] = [slots[j], slots[i]];
-                const c = countFoodLunchConflicts(startPt, slots);
-                const d = totalRoundTripDist(startPt, slots);
-                [slots[i], slots[j]] = [slots[j], slots[i]];
-                if (c < bestConf || (c === bestConf && c < curConf && d < bestDist)) {
-                  bestConf = c;
-                  bestDist = d;
-                  bestPair = [i, j];
-                }
-              }
-            }
-            if (!bestPair) break;
-            [slots[bestPair[0]], slots[bestPair[1]]] = [slots[bestPair[1]], slots[bestPair[0]]];
-          }
-        }
       }
 
       return slots;
@@ -3593,11 +3564,10 @@
         return {
           departTime: typeof raw.departTime === 'string' && /^\d{2}:\d{2}$/.test(raw.departTime) ? raw.departTime : '09:30',
           stayMin: Number(raw.stayMin) > 0 ? Number(raw.stayMin) : 30,
-          autoLunch: raw.autoLunch === true,
-          avoidFoodLunch: raw.avoidFoodLunch !== false
+          autoLunch: raw.autoLunch === true
         };
       } catch {
-        return { departTime: '09:30', stayMin: 30, autoLunch: false, avoidFoodLunch: true };
+        return { departTime: '09:30', stayMin: 30, autoLunch: false };
       }
     }
     let routeTimePrefs = loadRouteTimePrefs();
@@ -3679,44 +3649,10 @@
       };
     }
 
-    const FOOD_CAFE_RE = /(?:식당|음식점|한식|중식|일식|양식|분식|국밥|김밥|갈비|삼겹|횟집|초밥|스시|중화|반점|짜장|짬뽕|라멘|돈까스|돈가스|칼국수|냉면|해장국|감자탕|부대찌개|순대|족발|보쌈|치킨|피자|버거|카페|커피|베이커리|제과|빵집|디저트|브런치|레스토랑|파스타|한정식|백반|설렁탕|곰탕|추어탕|쌈밥|샤브|마라|쌀국수|우동|소바|국수|정육식당|포차|호프|주점|이자카야|다방|떡볶이|도시락|죽집|본죽|스타벅스|이디야|메가커피|컴포즈|빽다방|투썸|할리스|공차|카페베네|엔제리너스|파리바게뜨|뚜레쥬르|베스킨|던킨|카페|cafe|coffee|bakery|kitchen|bistro)/i;
-
-    function isFoodOrCafeMerchant(m) {
-      if (!m) return false;
-      const text = `${m.name || ''} ${m.bizCategory || ''} ${m.bizItem || ''} ${m.memo || ''}`;
-      return FOOD_CAFE_RE.test(text);
-    }
-
-    function countFoodLunchConflicts(startPt, list) {
-      const departMin = parseHHMM(routeTimePrefs.departTime);
-      const stayMin = Number(routeTimePrefs.stayMin) || 30;
-      let cur = departMin;
-      let conflicts = 0;
-      for (let i = 0; i < list.length; i++) {
-        const prev = i === 0 ? startPt : list[i - 1];
-        const dist = haversineKm(prev.lat, prev.lng, list[i].lat, list[i].lng);
-        const legMin = Math.max(3, Math.round((dist / 30) * 60));
-        const arr = cur + legMin;
-        if (isFoodOrCafeMerchant(list[i]) && arr >= 11 * 60 + 30 && arr <= 13 * 60 + 30) {
-          conflicts++;
-        }
-        cur = arr + stayMin;
-      }
-      return conflicts;
-    }
-
     window.updateRouteTimePref = function(key, val) {
       if (key === 'departTime') routeTimePrefs.departTime = val || '09:30';
       if (key === 'stayMin') routeTimePrefs.stayMin = Number(val) || 30;
       if (key === 'autoLunch') routeTimePrefs.autoLunch = !!val;
-      if (key === 'avoidFoodLunch') {
-        routeTimePrefs.avoidFoodLunch = !!val;
-        saveRouteTimePrefs();
-        if (lastRouteState && typeof window.calculateOptimalRoute === 'function') {
-          window.calculateOptimalRoute();
-          return;
-        }
-      }
       saveRouteTimePrefs();
       renderRouteSummaryCard();
     };
@@ -3747,18 +3683,10 @@
         const encId = encodeURIComponent(m.id);
         const isFixed = c.fixedOrder != null;
         const wtBadge = c.workType ? buildWorkBadgeHtml(c.workType) : '';
-        const isFood = isFoodOrCafeMerchant(m);
-        const inPeak = isFood && eta && eta.arriveMin >= 11 * 60 + 30 && eta.arriveMin <= 13 * 60 + 30;
-        const foodBadge = isFood
-          ? (inPeak
-              ? `<span style="padding:1px 6px; border-radius:999px; font-weight:800; font-size:10px; background:rgba(239,68,68,0.22); color:#fca5a5; border:1px solid rgba(239,68,68,0.5);">⚠️ 음식점 피크겹침</span>`
-              : `<span style="padding:1px 6px; border-radius:999px; font-weight:800; font-size:10px; background:rgba(34,197,94,0.18); color:#86efac; border:1px solid rgba(34,197,94,0.45);">🍜 피크회피</span>`)
-          : '';
         const etaBadgeHtml = eta
           ? `<div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap; margin-top:3px; font-size:11px;">
                <span style="padding:1px 6px; border-radius:999px; font-weight:800; font-size:10px; background:${eta.period === '오전' ? 'rgba(56,189,248,0.2)' : 'rgba(251,146,60,0.2)'}; color:${eta.period === '오전' ? '#7dd3fc' : '#fdba74'}; border:1px solid ${eta.period === '오전' ? 'rgba(56,189,248,0.45)' : 'rgba(251,146,60,0.45)'};">${eta.period}</span>
                <span style="color:#e2e8f0; font-weight:700;">⏰ ${eta.arriveStr} 도착 ~ ${eta.leaveStr} 출발</span>
-               ${foodBadge}
              </div>`
           : '';
         const storeNoteHtml = (c.timeNote && c.timeNote.trim())
@@ -3849,10 +3777,6 @@
                   [180, '3시간']
                 ].map(([v, lbl]) => `<option value="${v}" ${Number(routeTimePrefs.stayMin) === v ? 'selected' : ''}>${lbl}/곳</option>`).join('')}
               </select>
-              <label style="display:inline-flex; align-items:center; gap:3px; font-size:10.5px; color:#86efac; font-weight:700; cursor:pointer;">
-                <input type="checkbox" id="routeAvoidFoodToggle" ${routeTimePrefs.avoidFoodLunch ? 'checked' : ''} onchange="window.updateRouteTimePref('avoidFoodLunch', this.checked)" style="width:auto; margin:0;" />
-                🍜 피크회피
-              </label>
               <label style="display:inline-flex; align-items:center; gap:3px; font-size:10.5px; color:#fde68a; font-weight:700; cursor:pointer;">
                 <input type="checkbox" id="routeLunchToggle" ${routeTimePrefs.autoLunch ? 'checked' : ''} onchange="window.updateRouteTimePref('autoLunch', this.checked)" style="width:auto; margin:0;" />
                 🍽️ 식사30분
@@ -4043,21 +3967,13 @@
       try {
         if (saveMode === 'single') {
           const title = `[방문 경로] ${firstName}${suffix} (왕복 ${lastRouteState.distanceKm.toFixed(1)}km · 약 ${lastRouteState.durationMin}분)`;
-          const sched = computeRouteSchedule(lastRouteState, routeTimePrefs);
           const memoLines = [];
-          if (sched) {
-            const lunchSummary = sched.lunchSlot ? ` · 🍽️ 점심 ${sched.lunchSlot.startStr}~${sched.lunchSlot.endStr}` : '';
-            memoLines.push(`🕘 출발 ${sched.departStr} · 예상 복귀 ${sched.returnStr} (작업 ${sched.stayMin}분/곳${lunchSummary})`);
-          }
           if (routeMemo.trim()) memoLines.push(`📝 ${routeMemo.trim()}`);
           ordered.forEach((m, i) => {
             const c = getConstraint(m.id);
             const wt = c.workType ? `[${c.workType}] ` : '';
-            const eta = sched && sched.stops[i];
-            const etaTag = eta ? `⏰ ${eta.arriveStr}~${eta.leaveStr} (${eta.period})` : '';
             const rawNote = (c.timeNote || '').trim();
-            const combinedNote = [etaTag, rawNote].filter(Boolean).join(' / ');
-            const notePart = combinedNote ? ` - ${combinedNote}` : '';
+            const notePart = rawNote ? ` - ${rawNote}` : '';
             memoLines.push(`${i + 1}. ${wt}${cleanStoreNameForSms(m.name)}${notePart}`);
           });
           memoLines.push(`🗺️ ${shareUrl}`);
@@ -5050,7 +4966,7 @@
     // 하람아이앤씨 명함 이미지 복사 & 공유
     document.getElementById('copyMapCardBtn').addEventListener('click', async () => {
       try {
-        const res = await fetch('/haram-business-card.jpg');
+        const res = await fetch('/haram-business-card.jpg?v=701');
         const jpgBlob = await res.blob();
         const pngBlob = await new Promise((resolve, reject) => {
           const img = new Image();
@@ -5069,7 +4985,7 @@
         showToast('🪪 명함 이미지가 복사되었습니다! 문자창에 붙여넣기 하세요.');
       } catch (e) {
         const a = document.createElement('a');
-        a.href = '/haram-business-card.jpg';
+        a.href = '/haram-business-card.jpg?v=701';
         a.download = '하람아이앤씨_명함.jpg';
         a.click();
         showToast('명함 이미지를 저장했습니다. 문자창에서 첨부해 주세요.');
@@ -5078,7 +4994,7 @@
 
     document.getElementById('shareMapCardBtn').addEventListener('click', async () => {
       try {
-        const res = await fetch('/haram-business-card.jpg');
+        const res = await fetch('/haram-business-card.jpg?v=701');
         const blob = await res.blob();
         const file = new File([blob], '하람아이앤씨_명함.jpg', { type: 'image/jpeg' });
         const body = document.getElementById('smsBodyTextarea').value || '';

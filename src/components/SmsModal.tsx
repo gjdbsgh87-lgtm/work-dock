@@ -39,7 +39,7 @@ export type TimeModeKey = '오전 중' | '오후 중' | '시간설정' | '비워
 
 export const CUSTOM_SMS_STORAGE_KEY = 'sidenote_custom_sms_templates_v1';
 export const DEFAULT_SMS_TPL_STORAGE_KEY = 'sidenote_default_sms_tpl_id_v1';
-export const BUSINESS_CARD_URL = '/haram-business-card.jpg';
+export const BUSINESS_CARD_URL = '/haram-business-card.jpg?v=701';
 
 export function loadCustomSmsTemplates(): CustomSmsTemplate[] {
   try {
