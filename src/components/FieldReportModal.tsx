@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Camera, Check, Copy, Download, Plus, ScanText, Share2, Trash2, X } from 'lucide-react';
+import { supabase } from '../lib/supabase';
 import { fetchAllRows } from '../lib/fetchAll';
 import { createWatermarkedFile, PhotoItem, uploadCompressedPhoto, WatermarkCorner } from '../lib/imageUpload';
 import { loadReadCache, safeInsert, saveReadCache } from '../lib/offlineQueue';
@@ -97,12 +98,178 @@ async function copyToClipboardSafe(text: string): Promise<boolean> {
   }
 }
 
+export type EditingVisitLog = {
+  id: string;
+  visit_date: string;
+  company_id?: string | null;
+  company_name?: string;
+  work_type?: string;
+  summary?: string;
+  photos?: PhotoItem[];
+};
+
+function parseFieldReportSummary(summary?: string, fallbackKind: FieldTaskKind = 'AS/교체') {
+  const raw = (summary || '').replace(/\r\n/g, '\n').trim();
+  const lines = raw ? raw.split('\n') : [];
+  let taskKind: FieldTaskKind = fallbackKind;
+  let installNaver = true;
+  let installToss = true;
+  let inOutMode = '입고';
+  let parsedStoreName = '';
+  let bodyLines = [...lines];
+
+  if (lines.length > 0) {
+    const headMatch = lines[0].match(/^\[([^\]]+)\]\s*(.*)$/);
+    if (headMatch) {
+      const tag = headMatch[1].trim();
+      parsedStoreName = headMatch[2].trim();
+      bodyLines = lines.slice(1);
+      if (tag.includes('네이버') || tag.includes('토스')) {
+        taskKind = '네이버/토스 설치';
+        installNaver = tag.includes('네이버');
+        installToss = tag.includes('토스');
+        if (!installNaver && !installToss) {
+          installNaver = true;
+          installToss = true;
+        }
+      } else if (tag.includes('신규설치')) {
+        taskKind = '신규설치';
+      } else if (tag.includes('추가설치')) {
+        taskKind = '추가설치';
+      } else if (tag.includes('폐업회수')) {
+        taskKind = '폐업회수';
+      } else if (tag.includes('입고/출고')) {
+        taskKind = '입고/출고';
+      } else if (tag.includes('시리얼공유')) {
+        taskKind = '시리얼공유';
+      } else if (tag.includes('AS') || tag.includes('교체')) {
+        taskKind = 'AS/교체';
+      }
+    }
+  }
+
+  let metPerson = '사장님';
+  let symptom = '';
+  let actionTaken = '';
+  let payTest = '테스트 완료';
+  let stickerDone = '스티커 부착 완료';
+  let specialNote = '';
+  const serialEntries: SerialEntry[] = [];
+
+  const fieldPatterns: { key: string; re: RegExp }[] = [
+    { key: 'metPerson', re: /^만난사람\s*[:：]\s*(.*)$/ },
+    { key: 'symptom', re: /^증상\s*[:：]\s*(.*)$/ },
+    { key: 'actionTaken', re: /^조치내용\s*[:：]\s*(.*)$/ },
+    { key: 'payTest', re: /^결제\s*테스트\s*[:：]\s*(.*)$/ },
+    { key: 'stickerDone', re: /^스티커\s*부착여부\s*[:：]\s*(.*)$/ },
+    { key: 'serial', re: /^시리얼\(S\/N\)\s*[:：]\s*(.*)$/ },
+    { key: 'specialNote', re: /^특이사항\s*[:：]\s*(.*)$/ }
+  ];
+
+  const buckets: Record<string, string[]> = {};
+  let currentKey: string | null = null;
+  const unmatched: string[] = [];
+
+  for (const line of bodyLines) {
+    let matched = false;
+    for (const fp of fieldPatterns) {
+      const m = line.match(fp.re);
+      if (m) {
+        currentKey = fp.key;
+        if (!buckets[currentKey]) buckets[currentKey] = [];
+        buckets[currentKey].push(m[1]);
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) {
+      if (currentKey) {
+        buckets[currentKey].push(line);
+      } else {
+        unmatched.push(line);
+      }
+    }
+  }
+
+  const hasStructured = Object.keys(buckets).length > 0;
+  if (buckets.metPerson) metPerson = buckets.metPerson.join('\n').trim() || '사장님';
+  if (buckets.symptom) symptom = buckets.symptom.join('\n').trim();
+  if (buckets.actionTaken) actionTaken = buckets.actionTaken.join('\n').trim();
+  if (buckets.payTest) payTest = buckets.payTest.join('\n').trim() || '테스트 완료';
+  if (buckets.stickerDone) stickerDone = buckets.stickerDone.join('\n').trim() || '스티커 부착 완료';
+  if (buckets.specialNote) specialNote = buckets.specialNote.join('\n').trim();
+
+  if (buckets.serial) {
+    const joined = buckets.serial.join(' / ').trim();
+    if (joined) {
+      for (const part of joined.split(/\s*\/\s*/).filter(Boolean)) {
+        const colonIdx = part.indexOf(':');
+        let equip = '';
+        let rest = part.trim();
+        if (colonIdx > 0) {
+          equip = part.slice(0, colonIdx).trim();
+          rest = part.slice(colonIdx + 1).trim();
+        }
+        const dashParts = rest.split(/\s+-\s+/);
+        if (dashParts.length >= 2) {
+          serialEntries.push({ equip, model: dashParts[0].trim(), serial: dashParts.slice(1).join(' - ').trim() });
+        } else {
+          serialEntries.push({ equip, model: '', serial: rest });
+        }
+      }
+    }
+  }
+
+  if (taskKind === '입고/출고' || taskKind === '시리얼공유') {
+    for (const u of unmatched) {
+      const trimmed = u.trim();
+      if (!trimmed) continue;
+      if (taskKind === '입고/출고') {
+        const foundMode = INOUT_MODES.find((md) => trimmed.endsWith(md));
+        if (foundMode) {
+          inOutMode = foundMode;
+          continue;
+        }
+      }
+      if (trimmed.includes(':')) {
+        const idx = trimmed.indexOf(':');
+        const equip = trimmed.slice(0, idx).trim();
+        const rest = trimmed.slice(idx + 1).trim();
+        const dashParts = rest.split(/\s+-\s+/);
+        if (dashParts.length >= 2) {
+          serialEntries.push({ equip, model: dashParts[0].trim(), serial: dashParts.slice(1).join(' - ').trim() });
+        } else {
+          serialEntries.push({ equip, model: '', serial: rest });
+        }
+      }
+    }
+  } else if (!hasStructured && unmatched.length > 0) {
+    actionTaken = unmatched.join('\n').trim();
+  }
+
+  return {
+    taskKind,
+    installNaver,
+    installToss,
+    inOutMode,
+    parsedStoreName,
+    metPerson,
+    symptom,
+    actionTaken,
+    payTest,
+    stickerDone,
+    specialNote,
+    serialEntries
+  };
+}
+
 export function FieldReportModal({
   defaultDate,
   initialCompanyId = '',
   initialCompanyName = '',
   initialTaskKind = 'AS/교체',
   initialNote = '',
+  editingLog,
   onSaved,
   onClose
 }: {
@@ -111,25 +278,28 @@ export function FieldReportModal({
   initialCompanyName?: string;
   initialTaskKind?: FieldTaskKind;
   initialNote?: string;
+  editingLog?: EditingVisitLog;
   onSaved?: () => Promise<void> | void;
   onClose: () => void;
 }) {
-  const visitDate = defaultDate || todayDateStr();
+  const parsedEdit = editingLog ? parseFieldReportSummary(editingLog.summary, initialTaskKind) : null;
+  const isEditing = Boolean(editingLog?.id);
+  const visitDate = editingLog?.visit_date || defaultDate || todayDateStr();
   const [companies, setCompanies] = useState<LiteCompany[]>([]);
-  const [companyId, setCompanyId] = useState(initialCompanyId);
-  const [storeQuery, setStoreQuery] = useState(initialCompanyName);
+  const [companyId, setCompanyId] = useState(editingLog?.company_id || initialCompanyId);
+  const [storeQuery, setStoreQuery] = useState(editingLog?.company_name || parsedEdit?.parsedStoreName || initialCompanyName);
   const [showDropdown, setShowDropdown] = useState(false);
 
-  const [taskKind, setTaskKind] = useState<FieldTaskKind>(initialTaskKind);
-  const [installNaver, setInstallNaver] = useState(true);
-  const [installToss, setInstallToss] = useState(true);
+  const [taskKind, setTaskKind] = useState<FieldTaskKind>(parsedEdit?.taskKind || initialTaskKind);
+  const [installNaver, setInstallNaver] = useState(parsedEdit ? parsedEdit.installNaver : true);
+  const [installToss, setInstallToss] = useState(parsedEdit ? parsedEdit.installToss : true);
 
-  const [inOutMode, setInOutMode] = useState<string>('입고');
+  const [inOutMode, setInOutMode] = useState<string>(parsedEdit?.inOutMode || '입고');
   const [selectedEquips, setSelectedEquips] = useState<string[]>(['포스본체']);
   const [customEquip, setCustomEquip] = useState('');
   const [modelName, setModelName] = useState('');
   const [serialNo, setSerialNo] = useState('');
-  const [serialEntries, setSerialEntries] = useState<SerialEntry[]>([]);
+  const [serialEntries, setSerialEntries] = useState<SerialEntry[]>(parsedEdit?.serialEntries || []);
 
   // OCR 후보 목록 (제한 없이 전체 표시)
   const [ocrStatus, setOcrStatus] = useState('');
@@ -139,21 +309,22 @@ export function FieldReportModal({
   const [ocrEngine, setOcrEngine] = useState<'ai' | 'local' | null>(null);
 
   // 방문 보고 양식
-  const [metPerson, setMetPerson] = useState<string>('사장님');
-  const [symptom, setSymptom] = useState(initialNote);
-  const [actionTaken, setActionTaken] = useState('');
-  const [payTest, setPayTest] = useState('테스트 완료');
-  const [stickerDone, setStickerDone] = useState('스티커 부착 완료');
-  const [specialNote, setSpecialNote] = useState('');
+  const [metPerson, setMetPerson] = useState<string>(parsedEdit?.metPerson || '사장님');
+  const [symptom, setSymptom] = useState(parsedEdit ? parsedEdit.symptom : initialNote);
+  const [actionTaken, setActionTaken] = useState(parsedEdit?.actionTaken || '');
+  const [payTest, setPayTest] = useState(parsedEdit?.payTest || '테스트 완료');
+  const [stickerDone, setStickerDone] = useState(parsedEdit?.stickerDone || '스티커 부착 완료');
+  const [specialNote, setSpecialNote] = useState(parsedEdit?.specialNote || '');
 
   // 워터마크 설정 (좌상 기본)
   const [wmEnabled, setWmEnabled] = useState(true);
   const [wmCorner, setWmCorner] = useState<WatermarkCorner>('tl');
 
   // 사진
-  const [photos, setPhotos] = useState<PhotoItem[]>([]);
+  const [photos, setPhotos] = useState<PhotoItem[]>(editingLog?.photos ? [...editingLog.photos] : []);
   const [localFiles, setLocalFiles] = useState<File[]>([]);
-  const [activeSlot, setActiveSlot] = useState<string>(PHOTO_SLOTS[initialTaskKind][0]);
+  const [localFileMap, setLocalFileMap] = useState<Record<string, File>>({});
+  const [activeSlot, setActiveSlot] = useState<string>(PHOTO_SLOTS[parsedEdit?.taskKind || initialTaskKind][0]);
   const [uploading, setUploading] = useState(false);
 
   const [toast, setToast] = useState('');
@@ -366,16 +537,21 @@ export function FieldReportModal({
       const uploadedItems: PhotoItem[] = [];
       const preparedFiles: File[] = [];
 
+      const mappedPairs: Record<string, File> = {};
       for (const f of picked) {
         const shareFile = await createWatermarkedFile(f, wm, `${storeName}_${activeSlot}`);
         preparedFiles.push(shareFile);
         if (navigator.onLine) {
           const item = await uploadCompressedPhoto(f, 'work', activeSlot, wm);
           uploadedItems.push(item);
+          mappedPairs[item.url] = shareFile;
         }
       }
 
       setLocalFiles((prev) => [...prev, ...preparedFiles]);
+      if (Object.keys(mappedPairs).length > 0) {
+        setLocalFileMap((prev) => ({ ...prev, ...mappedPairs }));
+      }
       if (uploadedItems.length > 0) {
         setPhotos((prev) => [...prev, ...uploadedItems]);
       }
@@ -426,10 +602,33 @@ export function FieldReportModal({
   const handleShareToKakao = async () => {
     await copyToClipboardSafe(kakaoReplyText);
 
+    const filesToShare: File[] = [];
+    if (photos.length > 0) {
+      for (let i = 0; i < photos.length; i++) {
+        const p = photos[i];
+        if (localFileMap[p.url]) {
+          filesToShare.push(localFileMap[p.url]);
+        } else {
+          try {
+            const resp = await fetch(p.url);
+            if (resp.ok) {
+              const blob = await resp.blob();
+              const safeLabel = (p.label || '사진').replace(/[\\/:*?"<>|]/g, '_');
+              filesToShare.push(new File([blob], `${storeName}_${safeLabel}_${i + 1}.jpg`, { type: blob.type || 'image/jpeg' }));
+            }
+          } catch {
+            // skip unreachable remote photo
+          }
+        }
+      }
+    } else if (localFiles.length > 0) {
+      filesToShare.push(...localFiles);
+    }
+
     const nav = navigator as any;
-    if (localFiles.length > 0 && nav.share && nav.canShare && nav.canShare({ files: localFiles })) {
+    if (filesToShare.length > 0 && nav.share && nav.canShare && nav.canShare({ files: filesToShare })) {
       try {
-        await nav.share({ files: localFiles, text: kakaoReplyText });
+        await nav.share({ files: filesToShare, text: kakaoReplyText });
         flashToast('공유 완료! 카톡 문구도 복사되어 있어 사진에 답장→붙여넣기 가능합니다.');
         return;
       } catch {
@@ -437,8 +636,8 @@ export function FieldReportModal({
       }
     }
 
-    if (localFiles.length > 0) {
-      for (const f of localFiles) {
+    if (filesToShare.length > 0) {
+      for (const f of filesToShare) {
         const url = URL.createObjectURL(f);
         const a = document.createElement('a');
         a.href = url;
@@ -448,7 +647,7 @@ export function FieldReportModal({
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
-      flashToast(`사진 ${localFiles.length}장 저장 + 카톡 문구 복사 완료!`);
+      flashToast(`사진 ${filesToShare.length}장 저장 + 카톡 문구 복사 완료!`);
     } else {
       flashToast('카톡 문구 복사 완료!');
     }
@@ -460,6 +659,30 @@ export function FieldReportModal({
       const vzonText = buildVzonReportText();
       const summaryLines = [`[${taskDisplayLabel}] ${storeName}`, vzonText];
       const workType = isInOutOrSerial ? '기타' : '방문';
+
+      if (editingLog?.id) {
+        const { error } = await supabase
+          .from('visit_logs')
+          .update({
+            visit_date: visitDate,
+            company_id: companyId || null,
+            work_type: workType,
+            summary: summaryLines.join('\n'),
+            photos
+          })
+          .eq('id', editingLog.id);
+
+        if (error) {
+          alert(`수정 저장 실패: ${error.message}`);
+          return;
+        }
+
+        await copyToClipboardSafe(vzonText);
+        await onSaved?.();
+        flashToast('현장보고 수정 저장 + V-ZON 복사 완료!');
+        setTimeout(() => onClose(), 450);
+        return;
+      }
 
       const res = await safeInsert(
         'visit_logs',
@@ -503,9 +726,14 @@ export function FieldReportModal({
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(17, 24, 39, 0.52)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 70, padding: 10 }}>
       <div className="card" style={{ width: '100%', maxWidth: 460, maxHeight: '92vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div style={{ position: 'sticky', top: -12, zIndex: 25, background: '#fff', margin: '-12px -12px 0 -12px', padding: '12px 12px 10px 12px', borderBottom: '1px solid #f1f5f9', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div>
-            <strong style={{ fontSize: 14 }}>📋 현장 보고 & 카톡 전송</strong>
-            <span style={{ fontSize: 11, color: '#6b7280', marginLeft: 6 }}>{visitDate}</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <strong style={{ fontSize: 14 }}>{isEditing ? '✏️ 현장 보고 수정' : '📋 현장 보고 & 카톡 전송'}</strong>
+            <span style={{ fontSize: 11, color: '#6b7280' }}>{visitDate}</span>
+            {isEditing && (
+              <span style={{ fontSize: 10, fontWeight: 800, padding: '1px 6px', borderRadius: 999, background: '#dbeafe', color: '#1d4ed8' }}>
+                수정 모드
+              </span>
+            )}
           </div>
           <button type="button" className="btn-ghost" onClick={onClose}><X size={16} /></button>
         </div>
@@ -937,8 +1165,15 @@ export function FieldReportModal({
             <PhotoStrip
               photos={photos}
               onRemove={(idx) => {
+                const targetUrl = photos[idx]?.url;
                 setPhotos((prev) => prev.filter((_, i) => i !== idx));
-                setLocalFiles((prev) => prev.filter((_, i) => i !== idx));
+                if (targetUrl) {
+                  setLocalFileMap((prev) => {
+                    const next = { ...prev };
+                    delete next[targetUrl];
+                    return next;
+                  });
+                }
               }}
             />
           )}
@@ -995,7 +1230,7 @@ export function FieldReportModal({
             onClick={handleSaveToCalendar}
             style={{ fontSize: 12, padding: '8px 6px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
           >
-            <Check size={13} /> {saving ? '저장 중...' : '완료 저장 + V-ZON 복사'}
+            <Check size={13} /> {saving ? '저장 중...' : isEditing ? '수정 저장 + V-ZON 복사' : '완료 저장 + V-ZON 복사'}
           </button>
         </div>
       </div>

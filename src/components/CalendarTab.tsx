@@ -36,7 +36,7 @@ import { PhotoStrip } from './PhotoStrip';
 import { extractHaramMapUrl } from './MapRouteModal';
 import { EquipmentItem, fetchEquipmentsCached } from '../lib/equipmentMatch';
 import { EquipmentPreviewBar } from './EquipmentPreviewBar';
-import { FieldReportModal, FieldTaskKind } from './FieldReportModal';
+import { EditingVisitLog, FieldReportModal, FieldTaskKind } from './FieldReportModal';
 import { SmsModal, SmsQueueItem } from './SmsModal';
 
 type EventKind = '일반' | '기념일' | '중요';
@@ -274,7 +274,7 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
   const [equipments, setEquipments] = useState<EquipmentItem[]>([]);
 
   const [addMode, setAddMode] = useState<'work' | 'event'>('work');
-  const [fieldReportInit, setFieldReportInit] = useState<{ companyId?: string; companyName?: string; taskKind?: FieldTaskKind; note?: string } | null>(null);
+  const [fieldReportInit, setFieldReportInit] = useState<{ companyId?: string; companyName?: string; taskKind?: FieldTaskKind; note?: string; editingLog?: EditingVisitLog } | null>(null);
 
   // 일정 입력
   const [eventTitle, setEventTitle] = useState('');
@@ -1263,6 +1263,24 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
     }
   };
 
+  const openFieldReportForEdit = (rec: WorkRecord) => {
+    setFieldReportInit({
+      companyId: rec.company_id || '',
+      companyName: rec.companies?.name || '',
+      taskKind: inferTaskKind(rec.work_type, rec.summary),
+      note: '',
+      editingLog: {
+        id: rec.id,
+        visit_date: rec.visit_date,
+        company_id: rec.company_id,
+        company_name: rec.companies?.name || '',
+        work_type: rec.work_type,
+        summary: rec.summary,
+        photos: rec.photos || []
+      }
+    });
+  };
+
   const openFieldReportForStore = (storeName: string, explicitCompanyId?: string | null, workTypeHint?: string, noteHint?: string) => {
     let cid = explicitCompanyId || '';
     if (!cid && storeName) {
@@ -1985,10 +2003,17 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                                         </button>
                                         <button
                                           type="button"
-                                          onClick={() => openFieldReportForStore(st.name, matchedComp?.id || null, st.workType, st.note)}
+                                          onClick={() => {
+                                            if (isDone && matchedRecs.length > 0) {
+                                              openFieldReportForEdit(matchedRecs[0]);
+                                            } else {
+                                              openFieldReportForStore(st.name, matchedComp?.id || null, st.workType, st.note);
+                                            }
+                                          }}
+                                          title={isDone ? '작성한 현장보고 수정 (사진 추가·내용 수정)' : '현장보고 작성'}
                                           style={{ fontSize: 10, padding: '3px 7px', borderRadius: 999, background: isDone ? '#dcfce7' : '#fef08a', color: isDone ? '#166534' : '#713f12', border: `1px solid ${isDone ? '#86efac' : '#facc15'}`, fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 3 }}
                                         >
-                                          <ClipboardList size={10} /> {isDone ? '+ 추가보고' : '현장보고'}
+                                          <ClipboardList size={10} /> {isDone ? '보고수정' : '현장보고'}
                                         </button>
                                       </div>
                                     </div>
@@ -2337,16 +2362,14 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                             {copiedRecId === rec.id ? <Check size={10} /> : <Copy size={10} />}
                             {copiedRecId === rec.id ? '복사됨' : '복사'}
                           </button>
-                          {rec.companies?.name && (
-                            <button
-                              type="button"
-                              title="이 업체 현장보고 바로 열기"
-                              onClick={() => openFieldReportForStore(rec.companies!.name, rec.company_id, rec.work_type, '')}
-                              style={{ fontSize: 10, padding: '2px 6px', borderRadius: 999, background: '#fef08a', color: '#713f12', border: '1px solid #facc15', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 2 }}
-                            >
-                              <ClipboardList size={10} /> 보고
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            title="현장보고 양식으로 수정 (사진 추가·삭제·워터마크·카톡공유)"
+                            onClick={() => openFieldReportForEdit(rec)}
+                            style={{ fontSize: 10, padding: '2px 6px', borderRadius: 999, background: '#fef08a', color: '#713f12', border: '1px solid #facc15', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 2 }}
+                          >
+                            <ClipboardList size={10} /> 보고수정
+                          </button>
                           <button
                             className="btn-ghost"
                             onClick={() => {
@@ -2390,11 +2413,12 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
 
       {fieldReportInit && (
         <FieldReportModal
-          defaultDate={selected}
+          defaultDate={fieldReportInit.editingLog?.visit_date || selected}
           initialCompanyId={fieldReportInit.companyId || ''}
           initialCompanyName={fieldReportInit.companyName || ''}
           initialTaskKind={fieldReportInit.taskKind || 'AS/교체'}
           initialNote={fieldReportInit.note || ''}
+          editingLog={fieldReportInit.editingLog}
           onSaved={async () => {
             await loadMonth();
           }}
