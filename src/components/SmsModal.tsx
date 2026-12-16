@@ -181,7 +181,7 @@ export type SmsDocKey = 'id_card' | 'biz_reg' | 'ext_photo' | 'int_photo';
 
 const SMS_DEVICE_OPTIONS: { key: SmsDeviceKey; label: string; text: string }[] = [
   { key: 'naver', label: '네이버커넥트', text: '네이버커넥트' },
-  { key: 'toss', label: '토스프론트2', text: '토스프론트2' }
+  { key: 'toss', label: '토스프론트', text: '토스프론트' }
 ];
 
 const SMS_DOC_OPTIONS: { key: SmsDocKey; label: string; text: string }[] = [
@@ -191,9 +191,11 @@ const SMS_DOC_OPTIONS: { key: SmsDocKey; label: string; text: string }[] = [
   { key: 'int_photo', label: '매장내부사진', text: '매장 내부 사진' }
 ];
 
+export type SmsHonorificKey = '사장님' | '대표님';
 export type SmsExtraOpts = {
   devices: SmsDeviceKey[];
   docs: SmsDocKey[];
+  honorific?: SmsHonorificKey;
 };
 
 function inferDevicesFromNote(note?: string): SmsDeviceKey[] {
@@ -228,7 +230,9 @@ function formatDocsSummaryText(docs: SmsDocKey[]): string {
 function inferDefaultTplKey(workType?: string, note?: string): string {
   const s = `${workType || ''} ${note || ''}`;
   if (/폐업|회수|해지|철거/.test(s)) return '폐업회수';
-  if (/커넥트|프론트/.test(s)) return '사전안내';
+  if (/커넥트|프론트/.test(s)) {
+    return inferDocsFromNote(note).length > 0 ? '사전안내_서류' : '사전안내_간편';
+  }
   if (/추가|교체/.test(s)) return '추가설치';
   if (/신규/.test(s)) return '신규설치';
   if (/AS|점검|수리|고장|오류/i.test(s)) return 'AS';
@@ -250,54 +254,64 @@ function buildBuiltinSmsText(
   const d = dayWord.trim();
   const t = timeWord.trim();
   const dt = [d, t].filter(Boolean).join(' ') || '일정 협의';
-  if (tplKey === '사전안내') {
+  const honorific = extra?.honorific || '사장님';
+  if (tplKey === '사전안내_서류' || tplKey === '사전안내') {
     const devText = formatDevicesText(extra?.devices || ['naver', 'toss']);
-    const docs = extra?.docs || [];
-    if (docs.length > 0) {
-      const docLine = formatDocsSummaryText(docs);
-      const hasExt = docs.includes('ext_photo');
-      const hasInt = docs.includes('int_photo');
-      let photoSelfLine = '';
-      if (!hasExt && !hasInt) {
-        photoSelfLine = '- ※ 매장 간판 및 내부 사진은 방문 시 제가 직접 촬영하겠습니다.';
-      } else if (!hasExt && hasInt) {
-        photoSelfLine = '- ※ 매장 간판(외부) 사진은 방문 시 제가 직접 촬영하겠습니다.';
-      } else if (hasExt && !hasInt) {
-        photoSelfLine = '- ※ 매장 내부 사진은 방문 시 제가 직접 촬영하겠습니다.';
-      }
-      return cleanSmsSpacing(
-        [
-          '[하람아이앤씨 가맹점 사전 안내]',
-          `안녕하십니까, ${name} 사장님!`,
-          '귀 매장의 결제 시스템을 전담 관리하는 (주)하람아이앤씨 기술지원팀입니다.',
-          `보안 기준 강화에 따른 결제 오류를 예방하고, 최신 결제 환경(애플페이·네이버페이 등)을 지원하기 위해 [${devText} 무상 추가 지원] 방문 점검을 순차 진행하고 있습니다.`,
-          `■ 방문 예정: ${dt}`,
-          '■ 지원 혜택: 기존 관리 가맹점 전용 무상 지원 (기기값·추가 약정 없음)',
-          '■ 담당 엔지니어: 기술지원팀 허윤호 과장 (문의: 1811-9179)',
-          '방문 시 결제 중단 없이 5분 내로 바로 개통해 드리기 위해 전산 사전 등록을 진행하고 있습니다. 원활한 교체를 위해 아래 서류를 미리 문자로 보내주시면 감사하겠습니다.',
-          `- 사전 준비 서류: ${docLine}`,
-          photoSelfLine,
-          '시간 변경이 필요하시면 편하게 연락 부탁드립니다. 감사합니다.'
-        ]
-          .filter(Boolean)
-          .join('\n')
-      );
+    const docs = extra?.docs && extra.docs.length > 0 ? extra.docs : (['biz_reg', 'id_card'] as SmsDocKey[]);
+    const docLine = formatDocsSummaryText(docs);
+    const hasExt = docs.includes('ext_photo');
+    const hasInt = docs.includes('int_photo');
+    let photoSelfLine = '';
+    if (!hasExt && !hasInt) {
+      photoSelfLine = '- ※ 매장 간판 및 내부 사진은 방문 시 제가 직접 촬영하겠습니다.';
+    } else if (!hasExt && hasInt) {
+      photoSelfLine = '- ※ 매장 간판(외부) 사진은 방문 시 제가 직접 촬영하겠습니다.';
+    } else if (hasExt && !hasInt) {
+      photoSelfLine = '- ※ 매장 내부 사진은 방문 시 제가 직접 촬영하겠습니다.';
     }
     return cleanSmsSpacing(
       [
         '[하람아이앤씨 가맹점 사전 안내]',
-        `안녕하십니까, ${name} 대표님!`,
+        `안녕하십니까, ${name} ${honorific}!`,
         '귀 매장의 결제 시스템을 전담 관리하는 (주)하람아이앤씨 기술지원팀입니다.',
-        '',
+        `보안 기준 강화에 따른 결제 오류를 예방하고, 최신 결제 환경(애플페이·네이버페이 등)을 지원하기 위해 [${devText} 무상 추가 지원] 방문 점검을 순차 진행하고 있습니다.`,
+        `■ 방문 예정: ${dt}`,
+        '■ 지원 혜택: 기존 관리 가맹점 전용 무상 지원 (기기값·추가 약정 없음)',
+        '■ 담당 엔지니어: 기술지원팀 허윤호 과장 (문의: 1811-9179)',
+        '방문 시 결제 중단 없이 5분 내로 바로 개통해 드리기 위해 전산 사전 등록을 진행하고 있습니다. 원활한 교체를 위해 아래 서류를 미리 문자로 보내주시면 감사하겠습니다.',
+        `- 사전 준비 서류: ${docLine}`,
+        photoSelfLine,
+        '시간 변경이 필요하시면 편하게 연락 부탁드립니다. 감사합니다.'
+      ]
+        .filter(Boolean)
+        .join('\n')
+    );
+  }
+  if (tplKey === '사전안내_간편') {
+    const devText = formatDevicesText(extra?.devices || ['naver', 'toss']);
+    return cleanSmsSpacing(
+      [
+        '[하람아이앤씨 가맹점 사전 안내]',
+        `안녕하십니까, ${name} ${honorific}!`,
+        '귀 매장의 결제 시스템을 전담 관리하는 (주)하람아이앤씨 기술지원팀입니다.',
         `보안 기준 강화에 따른 결제 오류 예방과 최신 결제 환경(애플페이·네이버페이 등) 지원을 위해 [${devText} 무상 추가 지원] 매장 방문 점검을 진행하고자 합니다.`,
-        '',
-        `방문 예정: ${dt} (영업에 지장 없도록 신속히 진행됩니다)`,
-        '',
-        '지원 내용: 기존 관리 가맹점 전용 무상 혜택 (기기값 및 추가 약정 없음)',
-        '',
-        '담당 엔지니어: 기술지원팀 허윤호 과장 (대표번호: 1811-9179)',
-        '',
+        `- 방문 예정: ${dt} (영업에 지장 없도록 신속히 진행됩니다)`,
+        '- 지원 내용: 기존 관리 가맹점 전용 무상 혜택 (기기값 및 추가 약정 없음)',
+        '- 담당 엔지니어: 기술지원팀 허윤호 과장 (대표번호: 1811-9179)',
         '일정 조정이 필요하시면 언제든 편하게 회신해 주세요. 감사합니다.'
+      ].join('\n')
+    );
+  }
+  if (tplKey === '출발안내') {
+    const devText = formatDevicesText(extra?.devices || ['naver', 'toss']);
+    const etaPart = t ? `${t} 도착 예정이며, ` : '잠시 후 도착 예정이며, ';
+    return cleanSmsSpacing(
+      [
+        `안녕하십니까, ${name} 사장님!`,
+        '(주)하람아이앤씨 기술지원팀 허윤호 과장입니다.',
+        `안내드린 [${devText} 무상 추가 지원] 방문을 위해 지금 매장으로 이동 중입니다.`,
+        `${etaPart}결제 중단 없이 신속히 진행해 드리겠습니다.`,
+        '잠시 후 뵙겠습니다. (문의: 1811-9179)'
       ].join('\n')
     );
   }
@@ -425,7 +439,9 @@ async function fetchBusinessCardAsPngBlob(): Promise<Blob> {
 }
 
 const BUILTIN_TPLS = [
-  { key: '사전안내', label: '사전안내(공식)' },
+  { key: '사전안내_서류', label: '① 사전안내(서류요청)' },
+  { key: '사전안내_간편', label: '② 사전안내(간편)' },
+  { key: '출발안내', label: '출발/도착안내' },
   { key: '폐업회수', label: '장비회수' },
   { key: '추가설치', label: '교체/추가설치' },
   { key: '신규설치', label: '신규설치' },
@@ -506,6 +522,7 @@ export function SmsModal({
   const [specificTime, setSpecificTime] = useState('11시경');
   const [selectedDevices, setSelectedDevices] = useState<SmsDeviceKey[]>(() => inferDevicesFromNote(curNote));
   const [selectedDocs, setSelectedDocs] = useState<SmsDocKey[]>(() => inferDocsFromNote(curNote));
+  const [honorific, setHonorific] = useState<SmsHonorificKey>('사장님');
 
   const initialDayWord = resolveDayWord(initialDayPreset, false, eventDate || tomorrowYmd, eventDate);
   const [body, setBody] = useState(() => {
@@ -611,7 +628,7 @@ export function SmsModal({
     nextDay: string,
     nextTime: string,
     templatesList: CustomSmsTemplate[] = customTemplates,
-    nextExtra: SmsExtraOpts = { devices: selectedDevices, docs: selectedDocs }
+    nextExtra: SmsExtraOpts = { devices: selectedDevices, docs: selectedDocs, honorific }
   ) => {
     if (nextCustomId) {
       const found = templatesList.find((t) => t.id === nextCustomId);
@@ -629,11 +646,13 @@ export function SmsModal({
       ? selectedDevices.filter((x) => x !== dev)
       : [...selectedDevices, dev];
     setSelectedDevices(nextDevices);
-    const nextTpl = activeCustomId ? tplKey : '사전안내';
-    if (!activeCustomId && tplKey !== '사전안내') setTplKey('사전안내');
+    const isPreNotice = tplKey === '사전안내_서류' || tplKey === '사전안내_간편' || tplKey === '출발안내';
+    const nextTpl = activeCustomId ? tplKey : isPreNotice ? tplKey : selectedDocs.length > 0 ? '사전안내_서류' : '사전안내_간편';
+    if (!activeCustomId && nextTpl !== tplKey) setTplKey(nextTpl);
     rebuildBody(nextTpl, activeCustomId, storeName, activeDayWord, activeTimeWord, customTemplates, {
       devices: nextDevices,
-      docs: selectedDocs
+      docs: selectedDocs,
+      honorific
     });
   };
 
@@ -643,11 +662,22 @@ export function SmsModal({
       ? selectedDocs.filter((x) => x !== doc)
       : [...selectedDocs, doc];
     setSelectedDocs(nextDocs);
-    const nextTpl = activeCustomId ? tplKey : '사전안내';
-    if (!activeCustomId && tplKey !== '사전안내') setTplKey('사전안내');
+    const nextTpl = activeCustomId ? tplKey : nextDocs.length > 0 ? '사전안내_서류' : '사전안내_간편';
+    if (!activeCustomId && nextTpl !== tplKey) setTplKey(nextTpl);
     rebuildBody(nextTpl, activeCustomId, storeName, activeDayWord, activeTimeWord, customTemplates, {
       devices: selectedDevices,
-      docs: nextDocs
+      docs: nextDocs,
+      honorific
+    });
+  };
+
+  const handleHonorificChange = (nextH: SmsHonorificKey) => {
+    userManuallyEditedRef.current = true;
+    setHonorific(nextH);
+    rebuildBody(tplKey, activeCustomId, storeName, activeDayWord, activeTimeWord, customTemplates, {
+      devices: selectedDevices,
+      docs: selectedDocs,
+      honorific: nextH
     });
   };
 
@@ -677,7 +707,19 @@ export function SmsModal({
     userManuallyEditedRef.current = true;
     setTplKey(key);
     setActiveCustomId(null);
-    rebuildBody(key, null, storeName, activeDayWord, activeTimeWord);
+    let nextDocs = selectedDocs;
+    if (key === '사전안내_서류' && selectedDocs.length === 0) {
+      nextDocs = ['biz_reg', 'id_card'];
+      setSelectedDocs(nextDocs);
+    } else if (key === '사전안내_간편') {
+      nextDocs = [];
+      setSelectedDocs([]);
+    }
+    rebuildBody(key, null, storeName, activeDayWord, activeTimeWord, customTemplates, {
+      devices: selectedDevices,
+      docs: nextDocs,
+      honorific
+    });
   };
 
   const handleSelectCustom = (tpl: CustomSmsTemplate) => {
@@ -1317,7 +1359,31 @@ export function SmsModal({
           {/* 설치기기 & 요청서류 체크 선택 */}
           <div style={{ background: '#f0f9ff', border: '1px solid #bae6fd', borderRadius: 10, padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 7 }}>
             <div>
-              <div style={{ fontSize: 11, color: '#0369a1', fontWeight: 700, marginBottom: 4 }}>설치기기 선택 (체크 시 사전안내 문구 자동 반영)</div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4, gap: 6 }}>
+                <span style={{ fontSize: 11, color: '#0369a1', fontWeight: 700 }}>설치기기 선택</span>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                  <span style={{ fontSize: 10, color: '#64748b' }}>호칭:</span>
+                  {(['사장님', '대표님'] as SmsHonorificKey[]).map((h) => (
+                    <button
+                      key={h}
+                      type="button"
+                      onClick={() => handleHonorificChange(h)}
+                      style={{
+                        fontSize: 10,
+                        padding: '1px 6px',
+                        borderRadius: 999,
+                        border: `1px solid ${honorific === h ? '#0284c7' : '#cbd5e1'}`,
+                        background: honorific === h ? '#0284c7' : '#fff',
+                        color: honorific === h ? '#fff' : '#475569',
+                        fontWeight: 700,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      {h}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
                 {SMS_DEVICE_OPTIONS.map((opt) => {
                   const checked = selectedDevices.includes(opt.key);
@@ -1360,11 +1426,12 @@ export function SmsModal({
                     onClick={() => {
                       userManuallyEditedRef.current = true;
                       setSelectedDocs([]);
-                      const nextTpl = activeCustomId ? tplKey : '사전안내';
-                      if (!activeCustomId && tplKey !== '사전안내') setTplKey('사전안내');
+                      const nextTpl = activeCustomId ? tplKey : '사전안내_간편';
+                      if (!activeCustomId && tplKey !== '사전안내_간편') setTplKey('사전안내_간편');
                       rebuildBody(nextTpl, activeCustomId, storeName, activeDayWord, activeTimeWord, customTemplates, {
                         devices: selectedDevices,
-                        docs: []
+                        docs: [],
+                        honorific
                       });
                     }}
                     style={{ fontSize: 10, padding: '1px 6px', borderRadius: 999, border: '1px solid #cbd5e1', background: '#fff', color: '#64748b', cursor: 'pointer' }}
