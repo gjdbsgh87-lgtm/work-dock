@@ -176,10 +176,60 @@ function cleanSmsSpacing(text: string): string {
     .trim();
 }
 
+export type SmsDeviceKey = 'naver' | 'toss';
+export type SmsDocKey = 'id_card' | 'biz_reg' | 'ext_photo' | 'int_photo';
+
+const SMS_DEVICE_OPTIONS: { key: SmsDeviceKey; label: string; text: string }[] = [
+  { key: 'naver', label: '네이버커넥트', text: '네이버커넥트' },
+  { key: 'toss', label: '토스프론트2', text: '토스프론트2' }
+];
+
+const SMS_DOC_OPTIONS: { key: SmsDocKey; label: string; text: string }[] = [
+  { key: 'biz_reg', label: '사업자등록증', text: '사업자등록증' },
+  { key: 'id_card', label: '신분증', text: '대표자 신분증 (주민번호 뒷자리 가림 가능)' },
+  { key: 'ext_photo', label: '매장외부사진', text: '매장 외부(간판) 사진' },
+  { key: 'int_photo', label: '매장내부사진', text: '매장 내부 사진' }
+];
+
+export type SmsExtraOpts = {
+  devices: SmsDeviceKey[];
+  docs: SmsDocKey[];
+};
+
+function inferDevicesFromNote(note?: string): SmsDeviceKey[] {
+  const s = String(note || '');
+  const hasNaver = /네이버|커넥트|npay/i.test(s);
+  const hasToss = /토스|프론트/i.test(s);
+  if (hasNaver && !hasToss) return ['naver'];
+  if (hasToss && !hasNaver) return ['toss'];
+  return ['naver', 'toss'];
+}
+
+function inferDocsFromNote(note?: string): SmsDocKey[] {
+  const s = String(note || '');
+  const docs: SmsDocKey[] = [];
+  if (/사업자/.test(s)) docs.push('biz_reg');
+  if (/신분증/.test(s)) docs.push('id_card');
+  if (/내[·.\s/]*외부|외부사진|간판/.test(s)) docs.push('ext_photo');
+  if (/내[·.\s/]*외부|내부사진/.test(s)) docs.push('int_photo');
+  return docs;
+}
+
+function formatDevicesText(devices: SmsDeviceKey[]): string {
+  const labels = SMS_DEVICE_OPTIONS.filter((o) => devices.includes(o.key)).map((o) => o.text);
+  return labels.length > 0 ? labels.join(' / ') : '최신 단말기';
+}
+
+function formatDocsSummaryText(docs: SmsDocKey[]): string {
+  const labels = SMS_DOC_OPTIONS.filter((o) => docs.includes(o.key)).map((o) => o.text);
+  return labels.join(', ');
+}
+
 function inferDefaultTplKey(workType?: string, note?: string): string {
   const s = `${workType || ''} ${note || ''}`;
   if (/폐업|회수|해지|철거/.test(s)) return '폐업회수';
-  if (/추가|교체|커넥트|프론트/.test(s)) return '추가설치';
+  if (/커넥트|프론트/.test(s)) return '사전안내';
+  if (/추가|교체/.test(s)) return '추가설치';
   if (/신규/.test(s)) return '신규설치';
   if (/AS|점검|수리|고장|오류/i.test(s)) return 'AS';
   return '기본';
@@ -189,10 +239,68 @@ function joinPrefix(prefix: string, rest: string): string {
   return prefix.trim() ? `${prefix.trim()} ${rest}` : rest;
 }
 
-function buildBuiltinSmsText(tplKey: string, storeName: string, dayWord: string, timeWord: string): string {
+function buildBuiltinSmsText(
+  tplKey: string,
+  storeName: string,
+  dayWord: string,
+  timeWord: string,
+  extra?: SmsExtraOpts
+): string {
   const name = storeName.trim() || '가맹점';
   const d = dayWord.trim();
   const t = timeWord.trim();
+  const dt = [d, t].filter(Boolean).join(' ') || '일정 협의';
+  if (tplKey === '사전안내') {
+    const devText = formatDevicesText(extra?.devices || ['naver', 'toss']);
+    const docs = extra?.docs || [];
+    if (docs.length > 0) {
+      const docLine = formatDocsSummaryText(docs);
+      const hasExt = docs.includes('ext_photo');
+      const hasInt = docs.includes('int_photo');
+      let photoSelfLine = '';
+      if (!hasExt && !hasInt) {
+        photoSelfLine = '- ※ 매장 간판 및 내부 사진은 방문 시 제가 직접 촬영하겠습니다.';
+      } else if (!hasExt && hasInt) {
+        photoSelfLine = '- ※ 매장 간판(외부) 사진은 방문 시 제가 직접 촬영하겠습니다.';
+      } else if (hasExt && !hasInt) {
+        photoSelfLine = '- ※ 매장 내부 사진은 방문 시 제가 직접 촬영하겠습니다.';
+      }
+      return cleanSmsSpacing(
+        [
+          '[하람아이앤씨 가맹점 사전 안내]',
+          `안녕하십니까, ${name} 사장님!`,
+          '귀 매장의 결제 시스템을 전담 관리하는 (주)하람아이앤씨 기술지원팀입니다.',
+          `보안 기준 강화에 따른 결제 오류를 예방하고, 최신 결제 환경(애플페이·네이버페이 등)을 지원하기 위해 [${devText} 무상 추가 지원] 방문 점검을 순차 진행하고 있습니다.`,
+          `■ 방문 예정: ${dt}`,
+          '■ 지원 혜택: 기존 관리 가맹점 전용 무상 지원 (기기값·추가 약정 없음)',
+          '■ 담당 엔지니어: 기술지원팀 허윤호 과장 (문의: 1811-9179)',
+          '방문 시 결제 중단 없이 5분 내로 바로 개통해 드리기 위해 전산 사전 등록을 진행하고 있습니다. 원활한 교체를 위해 아래 서류를 미리 문자로 보내주시면 감사하겠습니다.',
+          `- 사전 준비 서류: ${docLine}`,
+          photoSelfLine,
+          '시간 변경이 필요하시면 편하게 연락 부탁드립니다. 감사합니다.'
+        ]
+          .filter(Boolean)
+          .join('\n')
+      );
+    }
+    return cleanSmsSpacing(
+      [
+        '[하람아이앤씨 가맹점 사전 안내]',
+        `안녕하십니까, ${name} 대표님!`,
+        '귀 매장의 결제 시스템을 전담 관리하는 (주)하람아이앤씨 기술지원팀입니다.',
+        '',
+        `보안 기준 강화에 따른 결제 오류 예방과 최신 결제 환경(애플페이·네이버페이 등) 지원을 위해 [${devText} 무상 추가 지원] 매장 방문 점검을 진행하고자 합니다.`,
+        '',
+        `방문 예정: ${dt} (영업에 지장 없도록 신속히 진행됩니다)`,
+        '',
+        '지원 내용: 기존 관리 가맹점 전용 무상 혜택 (기기값 및 추가 약정 없음)',
+        '',
+        '담당 엔지니어: 기술지원팀 허윤호 과장 (대표번호: 1811-9179)',
+        '',
+        '일정 조정이 필요하시면 언제든 편하게 회신해 주세요. 감사합니다.'
+      ].join('\n')
+    );
+  }
   if (tplKey === '폐업회수') {
     return cleanSmsSpacing(
       [
@@ -246,10 +354,18 @@ function buildBuiltinSmsText(tplKey: string, storeName: string, dayWord: string,
 const HARDCODED_DAY_RE = /(?:오늘(?:\([^)]*\))?|내일(?:\([^)]*\))?|모레(?:\([^)]*\))?|다음주\s*월요일(?:\([^)]*\))?|\d{1,2}월\s*\d{1,2}일(?:\([월화수목금토일]\))?)/;
 const HARDCODED_TIME_RE = /(?:오전\s*중|오후\s*중|(?:오전|오후)?\s*\d{1,2}시(?:\s*\d{1,2}분)?경?)/;
 
-export function applyTemplateVars(body: string, storeName: string, dayWord: string, timeWord: string): string {
+export function applyTemplateVars(
+  body: string,
+  storeName: string,
+  dayWord: string,
+  timeWord: string,
+  extra?: SmsExtraOpts
+): string {
   const name = storeName.trim() || '가맹점';
   const d = dayWord.trim();
   const t = timeWord.trim();
+  const devText = formatDevicesText(extra?.devices || ['naver', 'toss']);
+  const docText = formatDocsSummaryText(extra?.docs || []);
   let out = body.replace(/\{상호\}/g, name);
 
   if (out.includes('{날짜}')) {
@@ -262,6 +378,13 @@ export function applyTemplateVars(body: string, storeName: string, dayWord: stri
     out = out.replace(/\{시간\}/g, t);
   } else {
     out = out.replace(HARDCODED_TIME_RE, t);
+  }
+
+  if (out.includes('{기기}')) {
+    out = out.replace(/\{기기\}/g, devText);
+  }
+  if (out.includes('{서류}')) {
+    out = out.replace(/\{서류\}/g, docText || '별도 준비 서류 없음');
   }
 
   return cleanSmsSpacing(out);
@@ -302,6 +425,7 @@ async function fetchBusinessCardAsPngBlob(): Promise<Blob> {
 }
 
 const BUILTIN_TPLS = [
+  { key: '사전안내', label: '사전안내(공식)' },
   { key: '폐업회수', label: '장비회수' },
   { key: '추가설치', label: '교체/추가설치' },
   { key: '신규설치', label: '신규설치' },
@@ -380,14 +504,20 @@ export function SmsModal({
   const [customDateYmd, setCustomDateYmd] = useState(() => eventDate || tomorrowYmd);
   const [timeMode, setTimeMode] = useState<TimeModeKey>('오후 중');
   const [specificTime, setSpecificTime] = useState('11시경');
+  const [selectedDevices, setSelectedDevices] = useState<SmsDeviceKey[]>(() => inferDevicesFromNote(curNote));
+  const [selectedDocs, setSelectedDocs] = useState<SmsDocKey[]>(() => inferDocsFromNote(curNote));
 
   const initialDayWord = resolveDayWord(initialDayPreset, false, eventDate || tomorrowYmd, eventDate);
   const [body, setBody] = useState(() => {
+    const initExtra: SmsExtraOpts = {
+      devices: inferDevicesFromNote(curNote),
+      docs: inferDocsFromNote(curNote)
+    };
     if (initialDefaultId) {
       const defTpl = initialCachedTemplates.find((t) => t.id === initialDefaultId);
-      if (defTpl) return applyTemplateVars(defTpl.body, cleanedName, initialDayWord, '오후 중');
+      if (defTpl) return applyTemplateVars(defTpl.body, cleanedName, initialDayWord, '오후 중', initExtra);
     }
-    return buildBuiltinSmsText(inferDefaultTplKey(curWorkType, curNote), cleanedName, initialDayWord, '오후 중');
+    return buildBuiltinSmsText(inferDefaultTplKey(curWorkType, curNote), cleanedName, initialDayWord, '오후 중', initExtra);
   });
 
   const userManuallyEditedRef = useRef(false);
@@ -461,7 +591,7 @@ export function SmsModal({
             saveDefaultSmsTplId(dbPinned.id);
             if (!userManuallyEditedRef.current) {
               setActiveCustomId(dbPinned.id);
-              setBody(applyTemplateVars(dbPinned.body, storeName, activeDayWord, activeTimeWord));
+              setBody(applyTemplateVars(dbPinned.body, storeName, activeDayWord, activeTimeWord, { devices: selectedDevices, docs: selectedDocs }));
             }
           }
         }
@@ -480,31 +610,67 @@ export function SmsModal({
     nextStore: string,
     nextDay: string,
     nextTime: string,
-    templatesList: CustomSmsTemplate[] = customTemplates
+    templatesList: CustomSmsTemplate[] = customTemplates,
+    nextExtra: SmsExtraOpts = { devices: selectedDevices, docs: selectedDocs }
   ) => {
     if (nextCustomId) {
       const found = templatesList.find((t) => t.id === nextCustomId);
       if (found) {
-        setBody(applyTemplateVars(found.body, nextStore, nextDay, nextTime));
+        setBody(applyTemplateVars(found.body, nextStore, nextDay, nextTime, nextExtra));
         return;
       }
     }
-    setBody(buildBuiltinSmsText(nextTplKey, nextStore, nextDay, nextTime));
+    setBody(buildBuiltinSmsText(nextTplKey, nextStore, nextDay, nextTime, nextExtra));
   };
 
-  // Queue navigation (연속 발송: 템플릿/날짜/시간 유지한 채 상호·번호만 자동 교체)
+  const handleToggleDevice = (dev: SmsDeviceKey) => {
+    userManuallyEditedRef.current = true;
+    const nextDevices = selectedDevices.includes(dev)
+      ? selectedDevices.filter((x) => x !== dev)
+      : [...selectedDevices, dev];
+    setSelectedDevices(nextDevices);
+    const nextTpl = activeCustomId ? tplKey : '사전안내';
+    if (!activeCustomId && tplKey !== '사전안내') setTplKey('사전안내');
+    rebuildBody(nextTpl, activeCustomId, storeName, activeDayWord, activeTimeWord, customTemplates, {
+      devices: nextDevices,
+      docs: selectedDocs
+    });
+  };
+
+  const handleToggleDoc = (doc: SmsDocKey) => {
+    userManuallyEditedRef.current = true;
+    const nextDocs = selectedDocs.includes(doc)
+      ? selectedDocs.filter((x) => x !== doc)
+      : [...selectedDocs, doc];
+    setSelectedDocs(nextDocs);
+    const nextTpl = activeCustomId ? tplKey : '사전안내';
+    if (!activeCustomId && tplKey !== '사전안내') setTplKey('사전안내');
+    rebuildBody(nextTpl, activeCustomId, storeName, activeDayWord, activeTimeWord, customTemplates, {
+      devices: selectedDevices,
+      docs: nextDocs
+    });
+  };
+
+  // Queue navigation (연속 발송: 템플릿/날짜/시간 유지한 채 상호·번호·기기/서류 자동 교체)
   const goQueueIndex = (nextIdx: number) => {
     if (!queue || nextIdx < 0 || nextIdx >= queue.length) return;
     const item = queue[nextIdx];
     const nextCleaned = cleanStoreNameForSms(item.rawStoreName);
     const nextPhone = item.phone || item.altPhone || '';
+    const nextDevs = inferDevicesFromNote(item.note);
+    const nextDocs = inferDocsFromNote(item.note);
     setQueueIdx(nextIdx);
     setStoreName(nextCleaned);
     setPhoneInput(nextPhone);
+    setSelectedDevices(nextDevs);
+    setSelectedDocs(nextDocs);
     setCopied(false);
     const nextBuiltinKey = activeCustomId ? tplKey : inferDefaultTplKey(item.workType, item.note);
     if (!activeCustomId) setTplKey(nextBuiltinKey);
-    rebuildBody(nextBuiltinKey, activeCustomId, nextCleaned, activeDayWord, activeTimeWord);
+    rebuildBody(nextBuiltinKey, activeCustomId, nextCleaned, activeDayWord, activeTimeWord, customTemplates, {
+      devices: nextDevs,
+      docs: nextDocs
+    });
   };
 
   const handleSelectBuiltin = (key: string) => {
@@ -517,7 +683,7 @@ export function SmsModal({
   const handleSelectCustom = (tpl: CustomSmsTemplate) => {
     userManuallyEditedRef.current = true;
     setActiveCustomId(tpl.id);
-    setBody(applyTemplateVars(tpl.body, storeName, activeDayWord, activeTimeWord));
+    setBody(applyTemplateVars(tpl.body, storeName, activeDayWord, activeTimeWord, { devices: selectedDevices, docs: selectedDocs }));
   };
 
   const handleDayPresetChange = (nextPreset: DayPresetKey) => {
@@ -1146,6 +1312,100 @@ export function SmsModal({
                 })}
               </div>
             )}
+          </div>
+
+          {/* 설치기기 & 요청서류 체크 선택 */}
+          <div style={{ background: '#f0f9ff', border: '1px solid #bae6fd', borderRadius: 10, padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 7 }}>
+            <div>
+              <div style={{ fontSize: 11, color: '#0369a1', fontWeight: 700, marginBottom: 4 }}>설치기기 선택 (체크 시 사전안내 문구 자동 반영)</div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                {SMS_DEVICE_OPTIONS.map((opt) => {
+                  const checked = selectedDevices.includes(opt.key);
+                  return (
+                    <label
+                      key={opt.key}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        padding: '3px 9px',
+                        borderRadius: 999,
+                        fontSize: 11,
+                        fontWeight: checked ? 700 : 500,
+                        background: checked ? '#0284c7' : '#fff',
+                        color: checked ? '#fff' : '#334155',
+                        border: `1px solid ${checked ? '#0284c7' : '#cbd5e1'}`,
+                        cursor: 'pointer',
+                        userSelect: 'none'
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => handleToggleDevice(opt.key)}
+                        style={{ margin: 0, width: 12, height: 12, accentColor: '#0284c7' }}
+                      />
+                      {opt.label}
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                <span style={{ fontSize: 11, color: '#0369a1', fontWeight: 700 }}>요청서류 선택 (미체크 시 서류 없는 간편안내)</span>
+                {selectedDocs.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      userManuallyEditedRef.current = true;
+                      setSelectedDocs([]);
+                      const nextTpl = activeCustomId ? tplKey : '사전안내';
+                      if (!activeCustomId && tplKey !== '사전안내') setTplKey('사전안내');
+                      rebuildBody(nextTpl, activeCustomId, storeName, activeDayWord, activeTimeWord, customTemplates, {
+                        devices: selectedDevices,
+                        docs: []
+                      });
+                    }}
+                    style={{ fontSize: 10, padding: '1px 6px', borderRadius: 999, border: '1px solid #cbd5e1', background: '#fff', color: '#64748b', cursor: 'pointer' }}
+                  >
+                    전체 해제
+                  </button>
+                )}
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                {SMS_DOC_OPTIONS.map((opt) => {
+                  const checked = selectedDocs.includes(opt.key);
+                  return (
+                    <label
+                      key={opt.key}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        padding: '3px 9px',
+                        borderRadius: 999,
+                        fontSize: 11,
+                        fontWeight: checked ? 700 : 500,
+                        background: checked ? '#0f766e' : '#fff',
+                        color: checked ? '#fff' : '#334155',
+                        border: `1px solid ${checked ? '#0f766e' : '#cbd5e1'}`,
+                        cursor: 'pointer',
+                        userSelect: 'none'
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => handleToggleDoc(opt.key)}
+                        style={{ margin: 0, width: 12, height: 12, accentColor: '#0f766e' }}
+                      />
+                      {opt.label}
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
           </div>
 
           {/* 2) 방문 날짜 */}

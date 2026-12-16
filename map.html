@@ -1197,6 +1197,7 @@
         <div>
           <div class="small-muted" style="margin-bottom:4px;">1) 업무 문구 선택</div>
           <div class="sms-preset-group" id="smsTemplateButtons">
+            <button type="button" class="sms-preset-btn" data-tpl="사전안내">사전안내(공식)</button>
             <button type="button" class="sms-preset-btn" data-tpl="폐업회수">장비회수</button>
             <button type="button" class="sms-preset-btn" data-tpl="추가설치">교체/추가설치</button>
             <button type="button" class="sms-preset-btn" data-tpl="신규설치">신규설치</button>
@@ -1215,6 +1216,25 @@
             <button type="button" id="confirmSaveCustomTplBtn" class="btn-office" style="font-size:11px; padding:4px 9px;">저장</button>
           </div>
           <div class="sms-preset-group" id="customSmsTemplateList"></div>
+        </div>
+
+        <div style="background:rgba(2,132,199,0.12); border:1px solid rgba(56,189,248,0.35); border-radius:8px; padding:7px 8px; display:flex; flex-direction:column; gap:6px;">
+          <div>
+            <div class="small-muted" style="color:#7dd3fc; font-weight:700; margin-bottom:4px;">설치기기 선택</div>
+            <div class="sms-preset-group" id="mapSmsDeviceChecks">
+              <label style="display:inline-flex; align-items:center; gap:4px; font-size:11px; color:#e2e8f0; cursor:pointer; padding:2px 7px; border-radius:999px; background:rgba(15,23,42,0.5); border:1px solid var(--border);"><input type="checkbox" data-sms-dev="naver" checked style="width:auto; margin:0;" /> 네이버커넥트</label>
+              <label style="display:inline-flex; align-items:center; gap:4px; font-size:11px; color:#e2e8f0; cursor:pointer; padding:2px 7px; border-radius:999px; background:rgba(15,23,42,0.5); border:1px solid var(--border);"><input type="checkbox" data-sms-dev="toss" checked style="width:auto; margin:0;" /> 토스프론트2</label>
+            </div>
+          </div>
+          <div>
+            <div class="small-muted" style="color:#7dd3fc; font-weight:700; margin-bottom:4px;">요청서류 선택 (미체크 시 서류 없는 간편안내)</div>
+            <div class="sms-preset-group" id="mapSmsDocChecks">
+              <label style="display:inline-flex; align-items:center; gap:4px; font-size:11px; color:#e2e8f0; cursor:pointer; padding:2px 7px; border-radius:999px; background:rgba(15,23,42,0.5); border:1px solid var(--border);"><input type="checkbox" data-sms-doc="biz_reg" style="width:auto; margin:0;" /> 사업자등록증</label>
+              <label style="display:inline-flex; align-items:center; gap:4px; font-size:11px; color:#e2e8f0; cursor:pointer; padding:2px 7px; border-radius:999px; background:rgba(15,23,42,0.5); border:1px solid var(--border);"><input type="checkbox" data-sms-doc="id_card" style="width:auto; margin:0;" /> 신분증</label>
+              <label style="display:inline-flex; align-items:center; gap:4px; font-size:11px; color:#e2e8f0; cursor:pointer; padding:2px 7px; border-radius:999px; background:rgba(15,23,42,0.5); border:1px solid var(--border);"><input type="checkbox" data-sms-doc="ext_photo" style="width:auto; margin:0;" /> 매장외부사진</label>
+              <label style="display:inline-flex; align-items:center; gap:4px; font-size:11px; color:#e2e8f0; cursor:pointer; padding:2px 7px; border-radius:999px; background:rgba(15,23,42,0.5); border:1px solid var(--border);"><input type="checkbox" data-sms-doc="int_photo" style="width:auto; margin:0;" /> 매장내부사진</label>
+            </div>
+          </div>
         </div>
 
         <div style="display:flex; flex-direction:column; gap:8px;">
@@ -4690,10 +4710,36 @@
       }).join('');
     }
 
+    const MAP_SMS_DOC_LABELS = {
+      biz_reg: '사업자등록증',
+      id_card: '대표자 신분증 (주민번호 뒷자리 가림 가능)',
+      ext_photo: '매장 외부(간판) 사진',
+      int_photo: '매장 내부 사진'
+    };
+
+    function getMapSmsDevicesText() {
+      const devs = smsModalState.devices || ['naver', 'toss'];
+      const arr = [];
+      if (devs.includes('naver')) arr.push('네이버커넥트');
+      if (devs.includes('toss')) arr.push('토스프론트2');
+      return arr.length ? arr.join(' / ') : '최신 단말기';
+    }
+
+    function getMapSmsDocsText() {
+      const docs = smsModalState.docs || [];
+      return ['biz_reg', 'id_card', 'ext_photo', 'int_photo']
+        .filter(k => docs.includes(k))
+        .map(k => MAP_SMS_DOC_LABELS[k])
+        .join(', ');
+    }
+
     function buildDefaultSmsText() {
       const name = (smsModalState.storeName || '').trim() || '가맹점';
       const day = resolveMapDayWord();
       const time = getActiveTimeWord();
+      const dt = [day, time].filter(Boolean).join(' ') || '일정 협의';
+      const devText = getMapSmsDevicesText();
+      const docText = getMapSmsDocsText();
       const joinP = (p, r) => (p && p.trim() ? `${p.trim()} ${r}` : r);
       if (smsModalState.customTplId) {
         const found = loadCustomSmsTpls().find(x => x.id === smsModalState.customTplId);
@@ -4703,11 +4749,52 @@
           else out = out.replace(/(?:오늘(?:\([^)]*\))?|내일(?:\([^)]*\))?|모레(?:\([^)]*\))?|다음주\s*월요일(?:\([^)]*\))?|\d{1,2}월\s*\d{1,2}일(?:\([월화수목금토일]\))?)/, day);
           if (out.includes('{시간}')) out = out.replace(/\{시간\}/g, time);
           else out = out.replace(/(?:오전\s*중|오후\s*중|(?:오전|오후)?\s*\d{1,2}시(?:\s*\d{1,2}분)?경?)/, time);
+          if (out.includes('{기기}')) out = out.replace(/\{기기\}/g, devText);
+          if (out.includes('{서류}')) out = out.replace(/\{서류\}/g, docText || '별도 준비 서류 없음');
           return cleanMapSmsSpacing(out);
         }
       }
       const tplKey = smsModalState.tplKey;
 
+      if (tplKey === '사전안내') {
+        const docs = smsModalState.docs || [];
+        if (docs.length > 0) {
+          const hasExt = docs.includes('ext_photo');
+          const hasInt = docs.includes('int_photo');
+          let photoSelfLine = '';
+          if (!hasExt && !hasInt) photoSelfLine = '- ※ 매장 간판 및 내부 사진은 방문 시 제가 직접 촬영하겠습니다.';
+          else if (!hasExt && hasInt) photoSelfLine = '- ※ 매장 간판(외부) 사진은 방문 시 제가 직접 촬영하겠습니다.';
+          else if (hasExt && !hasInt) photoSelfLine = '- ※ 매장 내부 사진은 방문 시 제가 직접 촬영하겠습니다.';
+          return cleanMapSmsSpacing([
+            '[하람아이앤씨 가맹점 사전 안내]',
+            `안녕하십니까, ${name} 사장님!`,
+            '귀 매장의 결제 시스템을 전담 관리하는 (주)하람아이앤씨 기술지원팀입니다.',
+            `보안 기준 강화에 따른 결제 오류를 예방하고, 최신 결제 환경(애플페이·네이버페이 등)을 지원하기 위해 [${devText} 무상 추가 지원] 방문 점검을 순차 진행하고 있습니다.`,
+            `■ 방문 예정: ${dt}`,
+            '■ 지원 혜택: 기존 관리 가맹점 전용 무상 지원 (기기값·추가 약정 없음)',
+            '■ 담당 엔지니어: 기술지원팀 허윤호 과장 (문의: 1811-9179)',
+            '방문 시 결제 중단 없이 5분 내로 바로 개통해 드리기 위해 전산 사전 등록을 진행하고 있습니다. 원활한 교체를 위해 아래 서류를 미리 문자로 보내주시면 감사하겠습니다.',
+            `- 사전 준비 서류: ${docText}`,
+            photoSelfLine,
+            '시간 변경이 필요하시면 편하게 연락 부탁드립니다. 감사합니다.'
+          ].filter(Boolean).join('\n'));
+        }
+        return cleanMapSmsSpacing([
+          '[하람아이앤씨 가맹점 사전 안내]',
+          `안녕하십니까, ${name} 대표님!`,
+          '귀 매장의 결제 시스템을 전담 관리하는 (주)하람아이앤씨 기술지원팀입니다.',
+          '',
+          `보안 기준 강화에 따른 결제 오류 예방과 최신 결제 환경(애플페이·네이버페이 등) 지원을 위해 [${devText} 무상 추가 지원] 매장 방문 점검을 진행하고자 합니다.`,
+          '',
+          `방문 예정: ${dt} (영업에 지장 없도록 신속히 진행됩니다)`,
+          '',
+          '지원 내용: 기존 관리 가맹점 전용 무상 혜택 (기기값 및 추가 약정 없음)',
+          '',
+          '담당 엔지니어: 기술지원팀 허윤호 과장 (대표번호: 1811-9179)',
+          '',
+          '일정 조정이 필요하시면 언제든 편하게 회신해 주세요. 감사합니다.'
+        ].join('\n'));
+      }
       if (tplKey === '폐업회수') {
         return cleanMapSmsSpacing([
           `${name} 대표님 하람아이앤씨입니다`,
@@ -4767,6 +4854,14 @@
       document.querySelectorAll('#smsSpecificChips button').forEach(btn => {
         btn.classList.toggle('active', isSpecific && btn.dataset.stime === smsModalState.specificTime);
       });
+      const devs = smsModalState.devices || ['naver', 'toss'];
+      document.querySelectorAll('#mapSmsDeviceChecks input[data-sms-dev]').forEach(cb => {
+        cb.checked = devs.includes(cb.dataset.smsDev);
+      });
+      const docs = smsModalState.docs || [];
+      document.querySelectorAll('#mapSmsDocChecks input[data-sms-doc]').forEach(cb => {
+        cb.checked = docs.includes(cb.dataset.smsDoc);
+      });
     }
 
     function refreshSmsBodyFromState() {
@@ -4802,13 +4897,25 @@
           }
         }
       }
+      const noteStr = `${(c && c.timeNote) || ''} ${m.memo || ''}`;
+      const hasNav = /네이버|커넥트|npay/i.test(noteStr);
+      const hasTos = /토스|프론트/i.test(noteStr);
+      const autoDevs = hasNav && !hasTos ? ['naver'] : hasTos && !hasNav ? ['toss'] : ['naver', 'toss'];
+      const autoDocs = [];
+      if (/사업자/.test(noteStr)) autoDocs.push('biz_reg');
+      if (/신분증/.test(noteStr)) autoDocs.push('id_card');
+      if (/내[·.\s/]*외부|외부사진|간판/.test(noteStr)) autoDocs.push('ext_photo');
+      if (/내[·.\s/]*외부|내부사진/.test(noteStr)) autoDocs.push('int_photo');
+      const finalTplKey = (hasNav || hasTos) && wt !== '폐업회수' ? '사전안내' : wt;
       smsModalState = {
         rawStoreName: m.name,
         storeName: cleanedName,
-        tplKey: wt,
+        tplKey: finalTplKey,
         dayWord: '내일',
         timeMode: autoTimeMode,
-        specificTime: autoSpecific
+        specificTime: autoSpecific,
+        devices: autoDevs,
+        docs: autoDocs
       };
 
       document.getElementById('smsModalTitle').textContent = `💬 문자 초안 · ${cleanedName}`;
@@ -4855,6 +4962,18 @@
       if (!btn) return;
       smsModalState.customTplId = null;
       smsModalState.tplKey = btn.dataset.tpl;
+      refreshSmsBodyFromState();
+    });
+
+    // 설치기기 / 요청서류 체크박스
+    document.getElementById('mapSmsDeviceChecks').addEventListener('change', () => {
+      smsModalState.devices = Array.from(document.querySelectorAll('#mapSmsDeviceChecks input[data-sms-dev]:checked')).map(el => el.dataset.smsDev);
+      if (!smsModalState.customTplId) smsModalState.tplKey = '사전안내';
+      refreshSmsBodyFromState();
+    });
+    document.getElementById('mapSmsDocChecks').addEventListener('change', () => {
+      smsModalState.docs = Array.from(document.querySelectorAll('#mapSmsDocChecks input[data-sms-doc]:checked')).map(el => el.dataset.smsDoc);
+      if (!smsModalState.customTplId) smsModalState.tplKey = '사전안내';
       refreshSmsBodyFromState();
     });
 
