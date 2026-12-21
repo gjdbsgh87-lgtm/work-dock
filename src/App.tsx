@@ -53,6 +53,8 @@ declare global {
       reloadApp: () => Promise<void>;
       checkForUpdates?: () => Promise<unknown>;
       openMapWindow?: (url: string) => Promise<boolean>;
+      openVzonSync?: (opts?: { existingKeys?: { bizNos: string[]; vzonIds: string[]; names: string[] } }) => Promise<boolean>;
+      onVzonSyncData?: (cb: (payload: any) => void) => () => void;
       openExternal?: (url: string) => Promise<boolean>;
       notify: (title: string, body: string) => Promise<void>;
       closeApp: () => Promise<void>;

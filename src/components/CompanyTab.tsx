@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Building2, Camera, ClipboardList, Download, MapPin, MessageSquare, Navigation, Pencil, Phone, Trash2, Upload } from 'lucide-react';
+import { Building2, Camera, ClipboardList, Download, MapPin, MessageSquare, Navigation, Pencil, Phone, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { fetchAllRows } from '../lib/fetchAll';
 import { pushTrashItem } from '../lib/trashStack';
@@ -193,6 +193,33 @@ export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDay
     };
   }, []);
 
+  const handleVzonJsonRef = useRef<((text: string) => Promise<void>) | null>(null);
+  useEffect(() => {
+    const api = (window as any).electronAPI;
+    if (!api?.onVzonSyncData) return;
+    const unsub = api.onVzonSyncData((payload: any) => {
+      if (payload && handleVzonJsonRef.current) {
+        handleVzonJsonRef.current(JSON.stringify(payload));
+      }
+    });
+    return () => { unsub?.(); };
+  }, []);
+
+  const openVzonOneClickSync = async () => {
+    const api = (window as any).electronAPI;
+    if (!api?.openVzonSync) {
+      setUploadMsg('💡 V-ZON 원클릭 동기화는 PC 독(SideNote 앱)에서 바로 실행됩니다. 웹에서는 우측 [CSV/엑셀/JSON] 업로드를 이용해 주세요.');
+      setTimeout(() => setUploadMsg(''), 5500);
+      return;
+    }
+    const existingKeys = {
+      bizNos: companies.map((c) => (c.biz_no || '').replace(/[^0-9]/g, '')).filter(Boolean),
+      vzonIds: companies.map((c) => (c.vzon_id || '').trim()).filter(Boolean),
+      names: companies.map((c) => (c.name || '').trim().toLowerCase()).filter(Boolean)
+    };
+    await api.openVzonSync({ existingKeys });
+  };
+
   const downloadTemplate = async () => {
     const XLSX = await import('xlsx');
     const sampleRows = [
@@ -329,30 +356,71 @@ export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDay
     const isVzonFullSync = parsed?.type === 'vzon_full_sync' || arr.some((x) => Array.isArray(x.installedEquipments) || Array.isArray(x.supportHistory));
     if (isVzonFullSync) {
       const updates = new Map<string, Record<string, unknown>>();
+      const newInserts: Record<string, unknown>[] = [];
+      const seenNew = new Set<string>();
       for (const m of arr) {
         const b = String(m.bizNo || m.biz_no || '').replace(/[^0-9]/g, '');
-        const v = String(m.bizId || m.vzon_id || '').trim();
-        const n = String(m.name || '').trim().toLowerCase();
+        const v = String(m.bizId || m.vzon_id || m.mrchPartyId || '').trim();
+        const rawName = String(m.name || '').trim();
+        const n = rawName.toLowerCase();
         const targets =
           (b && byBiz.get(b)) ||
           (v && byVzon.get(v)) ||
           (n && byName.get(n)) ||
           [];
-        for (const t of targets) {
-          updates.set(t.id, {
-            installed_equipments: Array.isArray(m.installedEquipments) ? m.installedEquipments : [],
-            support_history: Array.isArray(m.supportHistory) ? m.supportHistory : []
-          });
+        if (targets.length > 0) {
+          for (const t of targets) {
+            const patch: Record<string, unknown> = {
+              installed_equipments: Array.isArray(m.installedEquipments) ? m.installedEquipments : [],
+              support_history: Array.isArray(m.supportHistory) ? m.supportHistory : []
+            };
+            if (!t.vzon_id && v) patch.vzon_id = v;
+            if (!t.owner_name && m.ownerName) patch.owner_name = String(m.ownerName).trim();
+            if (!t.address && m.address) patch.address = String(m.address).trim();
+            if (!t.tel && m.tel) patch.tel = String(m.tel).trim();
+            if (!t.mobile && m.mobile) patch.mobile = String(m.mobile).trim();
+            if (!t.van && m.van) patch.van = String(m.van).trim();
+            updates.set(t.id, patch);
+          }
+        } else if (rawName) {
+          const dedupKey = v || b || n;
+          if (!seenNew.has(dedupKey)) {
+            seenNew.add(dedupKey);
+            newInserts.push({
+              name: rawName,
+              vzon_id: v,
+              biz_no: b,
+              owner_name: String(m.ownerName || '').trim(),
+              van: String(m.van || '').trim(),
+              address: String(m.address || '').trim(),
+              tel: String(m.tel || '').trim(),
+              mobile: String(m.mobile || '').trim(),
+              biz_category: String(m.bizCategory || '').trim(),
+              biz_item: String(m.bizItem || '').trim(),
+              biz_status: String(m.bizStatus || '계속사업자').trim() || '계속사업자',
+              open_date: String(m.openDate || '').trim(),
+              installed_equipments: Array.isArray(m.installedEquipments) ? m.installedEquipments : [],
+              support_history: Array.isArray(m.supportHistory) ? m.supportHistory : []
+            });
+          }
         }
       }
       const list = Array.from(updates.entries());
-      if (list.length === 0) {
-        setUploadMsg('일치하는 가맹점을 찾지 못했습니다.');
+      if (list.length === 0 && newInserts.length === 0) {
+        setUploadMsg('반영할 가맹점 데이터가 없습니다.');
         return;
       }
       const BATCH = 25;
+      for (let i = 0; i < newInserts.length; i += BATCH) {
+        setUploadMsg(`신규 가맹점 등록 중... (${Math.min(i + BATCH, newInserts.length)}/${newInserts.length})`);
+        const { error } = await supabase.from('companies').insert(newInserts.slice(i, i + BATCH));
+        if (error) {
+          setUploadMsg(`신규 등록 오류: ${error.message}`);
+          return;
+        }
+      }
       for (let i = 0; i < list.length; i += BATCH) {
-        setUploadMsg(`설치장비·지원이력 동기화 중... (${Math.min(i + BATCH, list.length)}/${list.length})`);
+        setUploadMsg(`기존 가맹점 장비·이력 업데이트 중... (${Math.min(i + BATCH, list.length)}/${list.length})`);
         const resList = await Promise.all(
           list.slice(i, i + BATCH).map(([id, data]) => supabase.from('companies').update(data).eq('id', id))
         );
@@ -362,9 +430,9 @@ export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDay
           return;
         }
       }
-      setUploadMsg(`V-ZON 장비·지원이력 동기화 완료! ${list.length}곳 반영`);
+      setUploadMsg(`✅ V-ZON 동기화 완료! 신규 ${newInserts.length}곳 추가 · 기존 ${list.length}곳 업데이트`);
       await loadAll();
-      setTimeout(() => setUploadMsg(''), 5000);
+      setTimeout(() => setUploadMsg(''), 6000);
       return;
     }
 
@@ -671,6 +739,8 @@ export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDay
     return text.includes(q);
   });
 
+  handleVzonJsonRef.current = handleJsonCoordSync;
+
   return (
     <div className="panel">
       <div style={{ display: 'flex', gap: 6 }}>
@@ -710,6 +780,14 @@ export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDay
           조회 {filtered.length}곳 / 전체 {companies.length}곳 {coordCount > 0 ? `· 📍${coordCount}` : ''}
         </span>
         <div style={{ display: 'flex', gap: 4 }}>
+          <button
+            type="button"
+            onClick={openVzonOneClickSync}
+            title="개발자모드 없이 V-ZON 창에서 버튼 한 번으로 신규/전체 업체 동기화 (PC 독)"
+            style={{ fontSize: 11, padding: '4px 8px', borderRadius: 7, background: '#0284c7', border: '1px solid #0284c7', color: '#fff', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 700 }}
+          >
+            <RefreshCw size={11} /> 브이존 동기화
+          </button>
           <button type="button" onClick={downloadTemplate} style={{ fontSize: 11, padding: '4px 8px', borderRadius: 7, background: '#fff', border: '1px solid #d1d5db', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
             <Download size={11} /> 양식
           </button>

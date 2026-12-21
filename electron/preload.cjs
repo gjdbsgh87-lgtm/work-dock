@@ -19,6 +19,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   checkForUpdates: () => ipcRenderer.invoke('dock:check-updates'),
   notify: (title, body) => ipcRenderer.invoke('dock:notify', { title, body }),
   openMapWindow: (url) => ipcRenderer.invoke('dock:open-map-window', url),
+  openVzonSync: (opts) => ipcRenderer.invoke('dock:open-vzon-sync', opts),
+  onVzonSyncData: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('dock:vzon-sync-data', handler);
+    return () => ipcRenderer.removeListener('dock:vzon-sync-data', handler);
+  },
   openExternal: (url) => ipcRenderer.invoke('dock:open-external', url),
   closeApp: () => ipcRenderer.invoke('dock:close'),
   onExpandedChanged: (cb) => {
