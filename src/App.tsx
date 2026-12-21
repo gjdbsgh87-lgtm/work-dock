@@ -613,8 +613,10 @@ export default function App() {
     return (
       <div className="mobile-shell">
         <header className="mobile-header">
-          <span>SideNote <small style={{ fontSize: 11, fontWeight: 500, opacity: 0.75 }}>웹 {APP_VERSION}</small></span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, whiteSpace: 'nowrap', minWidth: 0 }}>
+            SideNote <small style={{ fontSize: 10, fontWeight: 600, opacity: 0.8, whiteSpace: 'nowrap' }}>웹 {APP_VERSION}</small>
+          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
             {session && (
               <button onClick={() => setShowTrash(true)} style={{ color: trashItems.length > 0 ? '#fde047' : '#9ca3af', display: 'inline-flex', alignItems: 'center', gap: 2, fontSize: 11, fontWeight: 700 }} title="최근 삭제 복구 (최대 5개)">
                 <RotateCcw size={15} />{trashItems.length > 0 ? trashItems.length : ''}
@@ -726,41 +728,45 @@ export default function App() {
       {expanded && (
         <main className="dock-main">
           {session && (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '9px 14px', background: '#ffffff', borderBottom: '1px solid #e5e7eb' }}>
-              <strong style={{ fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-                SideNote
-                <small style={{ fontSize: 10, fontWeight: 600, color: '#6b7280', background: '#f3f4f6', padding: '1px 5px', borderRadius: 4 }}>웹 {APP_VERSION}</small>
-                {exeVersion && (
-                  <small
-                    title={exeVersion !== APP_VERSION ? `PC 앱(.exe)이 구버전(${exeVersion})입니다. 설정에서 업데이트하거나 새 설치파일을 실행해 주세요.` : `PC 앱(.exe) 최신 버전 (${exeVersion})`}
-                    style={{
-                      fontSize: 10,
-                      fontWeight: 700,
-                      color: exeVersion !== APP_VERSION ? '#b45309' : '#047857',
-                      background: exeVersion !== APP_VERSION ? '#fef3c7' : '#ecfdf5',
-                      padding: '1px 5px',
-                      borderRadius: 4
-                    }}
-                  >
-                    EXE {exeVersion}
-                  </small>
-                )}
-                <span style={{ color: '#9ca3af' }}>·</span> {TAB_META[tab].label}
-              </strong>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, padding: '8px 12px', background: '#ffffff', borderBottom: '1px solid #e5e7eb' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                <strong style={{ fontSize: 13.5, whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  SideNote <span style={{ color: '#9ca3af', fontWeight: 500 }}>·</span> {TAB_META[tab].label}
+                </strong>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'nowrap' }}>
+                  <small style={{ fontSize: 9.5, fontWeight: 600, color: '#6b7280', background: '#f3f4f6', padding: '1px 5px', borderRadius: 4, whiteSpace: 'nowrap' }}>웹 {APP_VERSION}</small>
+                  {exeVersion && (
+                    <small
+                      title={exeVersion !== APP_VERSION ? `PC 앱(.exe)이 구버전(${exeVersion})입니다. 설정에서 업데이트하거나 새 설치파일을 실행해 주세요.` : `PC 앱(.exe) 최신 버전 (${exeVersion})`}
+                      style={{
+                        fontSize: 9.5,
+                        fontWeight: 700,
+                        color: exeVersion !== APP_VERSION ? '#b45309' : '#047857',
+                        background: exeVersion !== APP_VERSION ? '#fef3c7' : '#ecfdf5',
+                        padding: '1px 5px',
+                        borderRadius: 4,
+                        whiteSpace: 'nowrap'
+                      }}
+                    >
+                      EXE {exeVersion}
+                    </small>
+                  )}
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
                 <button
                   className="btn-ghost"
                   onClick={() => setShowTrash(true)}
                   title="최근 삭제 복구 (최대 5개)"
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, fontWeight: 700, color: trashItems.length > 0 ? '#b45309' : '#6b7280', background: trashItems.length > 0 ? '#fef3c7' : undefined }}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, fontWeight: 700, whiteSpace: 'nowrap', flexShrink: 0, padding: '5px 7px', color: trashItems.length > 0 ? '#b45309' : '#6b7280', background: trashItems.length > 0 ? '#fef3c7' : undefined }}
                 >
                   <RotateCcw size={12} /> 복구{trashItems.length > 0 ? `(${trashItems.length})` : ''}
                 </button>
-                <button className="btn-ghost" onClick={handleReload} title="최신 버전 새로고침">
+                <button className="btn-ghost" onClick={handleReload} title="최신 버전 새로고침" style={{ padding: '5px 6px', flexShrink: 0 }}>
                   <RefreshCw size={13} />
                 </button>
-                <button className="btn-ghost" onClick={() => setShowSearch(true)} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
-                  <Search size={13} /> 통합 검색 (Ctrl+K)
+                <button className="btn-ghost" onClick={() => setShowSearch(true)} title="통합 검색 (Ctrl+K)" style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11.5, fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0, padding: '5px 7px' }}>
+                  <Search size={13} /> 검색
                 </button>
               </div>
             </div>

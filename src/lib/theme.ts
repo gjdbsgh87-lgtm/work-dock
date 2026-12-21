@@ -13,7 +13,7 @@ export type UserPrefs = {
   backupRetentionDays: number;
 };
 
-export const APP_VERSION = 'v7.1.2';
+export const APP_VERSION = 'v7.1.3';
 
 export const TAB_META: Record<TabId, { label: string }> = {
   calendar: { label: '달력' },
@@ -107,4 +107,20 @@ export function applyThemePrefs(prefs: UserPrefs) {
     mono: "'D2Coding', 'Consolas', monospace"
   };
   root.style.setProperty('--app-font', fontMap[prefs.font] || fontMap.pretendard);
+
+  if (typeof document !== 'undefined' && !document.getElementById('sidenote-typo-fix')) {
+    const styleEl = document.createElement('style');
+    styleEl.id = 'sidenote-typo-fix';
+    styleEl.textContent = `
+      body, .panel, .card, button, label, span, small, th, td {
+        word-break: keep-all;
+        overflow-wrap: break-word;
+      }
+      .btn-primary, .btn-ghost, .mobile-header button, .mobile-nav button, .rail-btn {
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+    `;
+    document.head.appendChild(styleEl);
+  }
 }

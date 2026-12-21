@@ -744,8 +744,8 @@ export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDay
   return (
     <div className="panel">
       <div style={{ display: 'flex', gap: 6 }}>
-        <input value={search} onChange={(e) => { setSearch(e.target.value); setVisibleLimit(60); }} placeholder="가맹점·VAN사·사업자번호·대표자·설치장비·이력 검색..." style={{ flex: 1, fontSize: 12, padding: '7px 10px' }} />
-        <button className="btn-primary" onClick={() => { setEditingId(null); setForm(EMPTY_FORM); setFormOpen((v) => !v); }}>
+        <input value={search} onChange={(e) => { setSearch(e.target.value); setVisibleLimit(60); }} placeholder="가맹점·VAN사·사업자번호·대표자·설치장비·이력 검색..." style={{ flex: 1, minWidth: 0, fontSize: 12, padding: '7px 10px' }} />
+        <button className="btn-primary" style={{ whiteSpace: 'nowrap', flexShrink: 0 }} onClick={() => { setEditingId(null); setForm(EMPTY_FORM); setFormOpen((v) => !v); }}>
           {formOpen && !editingId ? '닫기' : '+ 등록'}
         </button>
       </div>
@@ -761,6 +761,8 @@ export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDay
               padding: '3px 8px',
               borderRadius: 999,
               fontWeight: 700,
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
               background: vanFilter === v ? 'var(--accent)' : '#f3f4f6',
               color: vanFilter === v ? '#fff' : '#374151'
             }}
@@ -768,31 +770,33 @@ export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDay
             {v === 'ALL' ? '전체 VAN' : v}
           </button>
         ))}
-        <label style={{ fontSize: 11, color: '#4b5563', display: 'inline-flex', alignItems: 'center', gap: 3, marginLeft: 'auto', cursor: 'pointer' }}>
+        <label style={{ fontSize: 11, color: '#4b5563', display: 'inline-flex', alignItems: 'center', gap: 3, marginLeft: 'auto', cursor: 'pointer', whiteSpace: 'nowrap' }}>
           <input type="checkbox" checked={hideClosed} onChange={(e) => setHideClosed(e.target.checked)} />
           폐업 제외
         </label>
       </div>
 
-      {/* 건수 + CSV/엑셀/JSON 좌표동기화 버튼 */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 5 }}>
-        <span style={{ fontSize: 11, color: '#6b7280', fontWeight: 600 }}>
-          조회 {filtered.length}곳 / 전체 {companies.length}곳 {coordCount > 0 ? `· 📍${coordCount}` : ''}
+      {/* 건수 + 브이존/엑셀 동기화 버튼 */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+        <span style={{ fontSize: 11, color: '#6b7280', fontWeight: 600, whiteSpace: 'nowrap' }}>
+          조회 {filtered.length} / {companies.length}곳{coordCount > 0 ? ` · 📍${coordCount}` : ''}
         </span>
-        <div style={{ display: 'flex', gap: 4 }}>
-          <button
-            type="button"
-            onClick={openVzonOneClickSync}
-            title="개발자모드 없이 V-ZON 창에서 버튼 한 번으로 신규/전체 업체 동기화 (PC 독)"
-            style={{ fontSize: 11, padding: '4px 8px', borderRadius: 7, background: '#0284c7', border: '1px solid #0284c7', color: '#fff', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 700 }}
-          >
-            <RefreshCw size={11} /> 브이존 동기화
-          </button>
-          <button type="button" onClick={downloadTemplate} style={{ fontSize: 11, padding: '4px 8px', borderRadius: 7, background: '#fff', border: '1px solid #d1d5db', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
+          {Boolean((window as any).electronAPI?.isDesktop) && (
+            <button
+              type="button"
+              onClick={openVzonOneClickSync}
+              title="개발자모드 없이 V-ZON 창에서 버튼 한 번으로 신규/전체 업체 동기화"
+              style={{ fontSize: 11, padding: '4px 8px', borderRadius: 7, background: '#0284c7', border: '1px solid #0284c7', color: '#fff', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 700, whiteSpace: 'nowrap', flexShrink: 0 }}
+            >
+              <RefreshCw size={11} /> 브이존 동기화
+            </button>
+          )}
+          <button type="button" onClick={downloadTemplate} style={{ fontSize: 11, padding: '4px 8px', borderRadius: 7, background: '#fff', border: '1px solid #d1d5db', display: 'inline-flex', alignItems: 'center', gap: 3, whiteSpace: 'nowrap', flexShrink: 0 }}>
             <Download size={11} /> 양식
           </button>
-          <button type="button" onClick={() => excelInputRef.current?.click()} title="V-ZON 엑셀/CSV 또는 지도 좌표용 merchants.json 업로드" style={{ fontSize: 11, padding: '4px 8px', borderRadius: 7, background: 'var(--accent-soft)', border: '1px solid var(--accent-border)', color: 'var(--accent)', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}>
-            <Upload size={11} /> CSV/엑셀/JSON
+          <button type="button" onClick={() => excelInputRef.current?.click()} title="V-ZON 엑셀/CSV 또는 지도 좌표용 merchants.json 업로드" style={{ fontSize: 11, padding: '4px 8px', borderRadius: 7, background: 'var(--accent-soft)', border: '1px solid var(--accent-border)', color: 'var(--accent)', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0 }}>
+            <Upload size={11} /> CSV/엑셀
           </button>
           <input ref={excelInputRef} type="file" accept=".csv,.tsv,.txt,.xlsx,.xls,.json" onChange={handleExcelUpload} style={{ display: 'none' }} />
         </div>
