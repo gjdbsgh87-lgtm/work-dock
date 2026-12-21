@@ -1,6 +1,6 @@
 {
   "name": "sidenote",
-  "version": "7.1.3",
+  "version": "7.1.4",
   "private": true,
   "description": "SideNote Desktop Dock & Mobile PWA",
   "author": "SideNote",
@@ -46,7 +46,10 @@
     },
     "publish": [
       {
-        "provider": "github"
+        "provider": "github",
+        "owner": "gjdbsgh87-lgtm",
+        "repo": "work-dock",
+        "releaseType": "release"
       }
     ],
     "win": {
