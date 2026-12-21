@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveBackup: (payload, retentionDays) => ipcRenderer.invoke('dock:save-backup', { payload, retentionDays }),
   openBackupDir: () => ipcRenderer.invoke('dock:open-backup-dir'),
   reloadApp: () => ipcRenderer.invoke('dock:reload'),
+  getAppVersion: () => ipcRenderer.invoke('dock:get-app-version'),
   checkForUpdates: () => ipcRenderer.invoke('dock:check-updates'),
   notify: (title, body) => ipcRenderer.invoke('dock:notify', { title, body }),
   openMapWindow: (url) => ipcRenderer.invoke('dock:open-map-window', url),

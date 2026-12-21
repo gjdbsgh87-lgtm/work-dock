@@ -324,7 +324,7 @@ async function checkForDesktopUpdates(manual = false) {
       dialog.showMessageBox(win || undefined, {
         type: 'warning',
         title: '업데이트 확인 실패',
-        message: '네트워크 또는 GitHub 릴리스 연결을 확인해 주세요.'
+        message: `네트워크 또는 GitHub 릴리스 연결을 확인해 주세요.\n\n원인: ${String(err?.message || err).slice(0, 220)}`
       });
     }
     return { ok: false, reason: String(err?.message || err) };
@@ -401,6 +401,7 @@ ipcMain.handle('dock:open-backup-dir', () => {
 });
 
 ipcMain.handle('dock:reload', () => loadOnlineOrFallback());
+ipcMain.handle('dock:get-app-version', () => app.getVersion());
 ipcMain.handle('dock:check-updates', () => checkForDesktopUpdates(true));
 
 ipcMain.handle('dock:notify', (_event, { title, body }) => {

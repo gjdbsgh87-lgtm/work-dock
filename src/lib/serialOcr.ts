@@ -23,6 +23,42 @@ export function saveGeminiKey(key: string) {
   }
 }
 
+export async function saveGeminiKeyCloud(
+  key: string,
+  supabaseClient: { auth: { updateUser: (arg: { data: Record<string, unknown> }) => Promise<{ error: any }> } }
+): Promise<{ synced: boolean; error?: string }> {
+  const clean = key.trim();
+  saveGeminiKey(clean);
+  try {
+    const { error } = await supabaseClient.auth.updateUser({
+      data: { sidenote_gemini_api_key: clean }
+    });
+    if (error) return { synced: false, error: error.message };
+    return { synced: true };
+  } catch (err: any) {
+    return { synced: false, error: String(err?.message || err) };
+  }
+}
+
+export async function syncGeminiKeyFromSession(
+  session: { user?: { user_metadata?: Record<string, any> } } | null,
+  supabaseClient: { auth: { updateUser: (arg: { data: Record<string, unknown> }) => Promise<{ error: any }> } }
+): Promise<void> {
+  if (!session?.user) return;
+  const cloudKey = String(session.user.user_metadata?.sidenote_gemini_api_key || '').trim();
+  const localKey = getSavedGeminiKey();
+  if (cloudKey) {
+    if (cloudKey !== localKey) saveGeminiKey(cloudKey);
+  } else if (localKey) {
+    // 기존 기기에만 저장돼 있던 키를 계정 클라우드로 자동 백업해 다른 기기와 공유
+    try {
+      await supabaseClient.auth.updateUser({ data: { sidenote_gemini_api_key: localKey } });
+    } catch {
+      // ignore offline
+    }
+  }
+}
+
 let tesseractLoadPromise: Promise<any> | null = null;
 
 function loadTesseractFromCdn(): Promise<any> {

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Bell, FileJson, FolderOpen, HardDrive, LogOut, Monitor, RefreshCw, X } from 'lucide-react';
 import { APP_VERSION, FontOption, TAB_META, THEME_PRESETS, TabId, UserPrefs } from '../lib/theme';
-import { getSavedGeminiKey, saveGeminiKey } from '../lib/serialOcr';
+import { getSavedGeminiKey, saveGeminiKey, saveGeminiKeyCloud } from '../lib/serialOcr';
+import { supabase } from '../lib/supabase';
 import { disableWebPush, enableWebPush, getCurrentPushSubscription, isPushSupported, sendTestWebPush } from '../lib/pushClient';
 
 type DisplayInfo = { id: number; label: string };
@@ -20,7 +21,8 @@ export function SettingsModal({
   onClose,
   isLoggedIn,
   onLogout,
-  onRunBackupNow
+  onRunBackupNow,
+  exeVersion
 }: {
   prefs: UserPrefs;
   onChange: (next: UserPrefs) => void;
@@ -28,6 +30,7 @@ export function SettingsModal({
   isLoggedIn: boolean;
   onLogout: () => void;
   onRunBackupNow?: () => Promise<string>;
+  exeVersion?: string;
 }) {
   const isDesktop = Boolean(window.electronAPI?.isDesktop);
   const [displays, setDisplays] = useState<DisplayInfo[]>([]);
@@ -38,6 +41,7 @@ export function SettingsModal({
   const [pushMsg, setPushMsg] = useState('');
   const [geminiKey, setGeminiKey] = useState(() => getSavedGeminiKey());
   const [geminiSaved, setGeminiSaved] = useState(false);
+  const [geminiStatus, setGeminiStatus] = useState('');
   const [backupView, setBackupView] = useState<BackupPreview | null>(null);
   const [backupQuery, setBackupQuery] = useState('');
   const backupFileRef = useRef<HTMLInputElement | null>(null);
@@ -53,7 +57,8 @@ export function SettingsModal({
     if (!isDesktop && isPushSupported()) {
       getCurrentPushSubscription().then((s) => setPushOn(Boolean(s)));
     }
-  }, [isDesktop]);
+    setGeminiKey(getSavedGeminiKey());
+  }, [isDesktop, isLoggedIn]);
 
   const moveTab = (idx: number, dir: -1 | 1) => {
     const nextIdx = idx + dir;
@@ -106,7 +111,15 @@ export function SettingsModal({
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(17, 24, 39, 0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50, padding: 12 }}>
       <div className="card" style={{ width: '100%', maxWidth: 400, maxHeight: '90vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div style={{ position: 'sticky', top: -12, zIndex: 25, background: '#fff', margin: '-12px -12px 0 -12px', padding: '12px 12px 10px 12px', borderBottom: '1px solid #f1f5f9', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <strong style={{ fontSize: 14 }}>SideNote 설정 <span style={{ fontSize: 11, color: '#9ca3af', fontWeight: 500 }}>{APP_VERSION}</span></strong>
+          <strong style={{ fontSize: 14, display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+            SideNote 설정
+            <span style={{ fontSize: 10, color: '#6b7280', background: '#f3f4f6', padding: '1px 6px', borderRadius: 4, fontWeight: 600 }}>웹 {APP_VERSION}</span>
+            {isDesktop && (
+              <span style={{ fontSize: 10, color: exeVersion && exeVersion !== APP_VERSION ? '#b45309' : '#047857', background: exeVersion && exeVersion !== APP_VERSION ? '#fef3c7' : '#ecfdf5', padding: '1px 6px', borderRadius: 4, fontWeight: 700 }}>
+                EXE {exeVersion || '구버전'}
+              </span>
+            )}
+          </strong>
           <button className="btn-ghost" onClick={onClose}><X size={16} /></button>
         </div>
 
@@ -173,9 +186,17 @@ export function SettingsModal({
             </button>
             <input ref={backupFileRef} type="file" accept=".json" onChange={handleOpenBackupFile} style={{ display: 'none' }} />
             {isDesktop && (
-              <button type="button" className="btn-ghost" onClick={() => window.electronAPI?.checkForUpdates?.()} style={{ width: '100%', border: '1px solid var(--accent-border)', background: 'var(--accent-soft)', color: 'var(--accent)', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, padding: '6px 8px', fontSize: 11, fontWeight: 700 }}>
-                <RefreshCw size={12} /> PC 앱(.exe) 업데이트 확인
-              </button>
+              <>
+                <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, padding: '5px 8px', borderRadius: 7, background: '#fff', border: '1px solid #e5e7eb' }}>
+                  <span style={{ color: '#4b5563' }}>웹 <strong>{APP_VERSION}</strong> · PC앱 <strong>{exeVersion || '구버전'}</strong></span>
+                  <span style={{ fontSize: 10, fontWeight: 700, color: exeVersion === APP_VERSION ? '#047857' : '#b45309' }}>
+                    {exeVersion === APP_VERSION ? '버전 일치 ✓' : 'EXE 업데이트 필요'}
+                  </span>
+                </div>
+                <button type="button" className="btn-ghost" onClick={() => window.electronAPI?.checkForUpdates?.()} style={{ width: '100%', border: '1px solid var(--accent-border)', background: 'var(--accent-soft)', color: 'var(--accent)', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, padding: '6px 8px', fontSize: 11, fontWeight: 700 }}>
+                  <RefreshCw size={12} /> PC 앱(.exe) 업데이트 확인
+                </button>
+              </>
             )}
           </div>
           {backupMsg && <div style={{ fontSize: 11, color: 'var(--accent)', fontWeight: 600 }}>{backupMsg}</div>}
@@ -266,25 +287,37 @@ export function SettingsModal({
         <div style={{ padding: 10, borderRadius: 10, background: '#eef2ff', border: '1px solid #c7d2fe', display: 'flex', flexDirection: 'column', gap: 6 }}>
           <strong style={{ fontSize: 12, color: '#3730a3' }}>🤖 AI 기능 (라벨 OCR · A/S 대응 분석 · 무료 Gemini 키)</strong>
           <div style={{ fontSize: 11, color: '#4338ca', lineHeight: 1.45 }}>
-            무료 Gemini API 키 1개로 흐린 라벨 정밀 OCR과 [장비 → A/S 대응 → AI 분석] 기능을 함께 사용할 수 있습니다.
+            무료 Gemini API 키 1개로 흐린 라벨 정밀 OCR과 [장비 → A/S 대응 → AI 분석]을 사용합니다. 저장 시 계정 클라우드에 동기화되어 PC 독·웹·모바일에서 자동 공유됩니다.
           </div>
           <div style={{ display: 'flex', gap: 5 }}>
             <input
               type="password"
               value={geminiKey}
-              onChange={(e) => { setGeminiKey(e.target.value); setGeminiSaved(false); }}
+              onChange={(e) => { setGeminiKey(e.target.value); setGeminiSaved(false); setGeminiStatus(''); }}
               placeholder="AIza... (비워두면 로컬 OCR 사용)"
               style={{ flex: 1, fontSize: 11, padding: '5px 8px', background: '#fff' }}
             />
             <button
               type="button"
               className="btn-primary"
-              onClick={() => { saveGeminiKey(geminiKey); setGeminiSaved(true); }}
+              onClick={async () => {
+                if (isLoggedIn) {
+                  setGeminiStatus('동기화 중...');
+                  const res = await saveGeminiKeyCloud(geminiKey, supabase);
+                  setGeminiSaved(true);
+                  setGeminiStatus(res.synced ? 'PC 독·웹·모바일 클라우드 동기화 완료 ✓' : `이 기기 저장됨 (클라우드 실패: ${res.error || '오프라인'})`);
+                } else {
+                  saveGeminiKey(geminiKey);
+                  setGeminiSaved(true);
+                  setGeminiStatus('이 기기에 저장됨 (로그인 시 자동 동기화)');
+                }
+              }}
               style={{ fontSize: 11, padding: '5px 10px' }}
             >
               {geminiSaved ? '저장됨 ✓' : '저장'}
             </button>
           </div>
+          {geminiStatus && <div style={{ fontSize: 10, color: '#3730a3', fontWeight: 600 }}>{geminiStatus}</div>}
         </div>
 
         <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>

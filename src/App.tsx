@@ -23,6 +23,7 @@ import type { Session } from '@supabase/supabase-js';
 import { supabase } from './lib/supabase';
 import { fetchAllRows } from './lib/fetchAll';
 import { APP_VERSION, applyThemePrefs, loadPrefs, savePrefs, TAB_META, TabId, UserPrefs } from './lib/theme';
+import { syncGeminiKeyFromSession } from './lib/serialOcr';
 import { flushPendingQueue, getPendingQueue, initOfflineQueue, onQueueChange, PendingOp } from './lib/offlineQueue';
 import { clearTrashStack, getTrashStack, onTrashChange, removeTrashItem, restoreTrashItem, TrashItem } from './lib/trashStack';
 import { AuthGate } from './components/AuthGate';
@@ -51,6 +52,7 @@ declare global {
       saveBackup: (payload: unknown, retentionDays: number) => Promise<{ filePath: string; deleted: number; totalFiles: number }>;
       openBackupDir: () => Promise<string>;
       reloadApp: () => Promise<void>;
+      getAppVersion?: () => Promise<string>;
       checkForUpdates?: () => Promise<unknown>;
       openMapWindow?: (url: string) => Promise<boolean>;
       openVzonSync?: (opts?: { existingKeys?: { bizNos: string[]; vzonIds: string[]; names: string[] } }) => Promise<boolean>;
@@ -79,6 +81,7 @@ export default function App() {
   const isDesktop = Boolean(window.electronAPI?.isDesktop);
   const [prefs, setPrefs] = useState<UserPrefs>(() => loadPrefs());
   const [session, setSession] = useState<Session | null>(null);
+  const [exeVersion, setExeVersion] = useState<string>('');
   const [expanded, setExpanded] = useState(!isDesktop || window.innerWidth > 120);
   const [pinned, setPinned] = useState(true);
   const [autoStart, setAutoStartState] = useState(false);
@@ -154,6 +157,7 @@ export default function App() {
         setHadLogin(true);
         localStorage.setItem('sidenote_had_login', '1');
         window.electronAPI?.setHadLogin?.(true);
+        syncGeminiKeyFromSession(s, supabase);
         initOfflineQueue().then((q) => { if (q.length > 0 && navigator.onLine) flushPendingQueue(); });
       }
     };
@@ -168,6 +172,15 @@ export default function App() {
     });
     window.electronAPI?.getAutoStart?.().then(setAutoStartState);
     window.electronAPI?.getPin?.().then(setPinned);
+    if (window.electronAPI?.isDesktop) {
+      if (window.electronAPI.getAppVersion) {
+        window.electronAPI.getAppVersion()
+          .then((v) => setExeVersion(v ? (v.startsWith('v') ? v : `v${v}`) : '구버전'))
+          .catch(() => setExeVersion('구버전'));
+      } else {
+        setExeVersion('구버전');
+      }
+    }
 
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -600,7 +613,7 @@ export default function App() {
     return (
       <div className="mobile-shell">
         <header className="mobile-header">
-          <span>SideNote <small style={{ fontSize: 11, fontWeight: 500, opacity: 0.7 }}>{APP_VERSION}</small></span>
+          <span>SideNote <small style={{ fontSize: 11, fontWeight: 500, opacity: 0.75 }}>웹 {APP_VERSION}</small></span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             {session && (
               <button onClick={() => setShowTrash(true)} style={{ color: trashItems.length > 0 ? '#fde047' : '#9ca3af', display: 'inline-flex', alignItems: 'center', gap: 2, fontSize: 11, fontWeight: 700 }} title="최근 삭제 복구 (최대 5개)">
@@ -714,7 +727,26 @@ export default function App() {
         <main className="dock-main">
           {session && (
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '9px 14px', background: '#ffffff', borderBottom: '1px solid #e5e7eb' }}>
-              <strong style={{ fontSize: 13 }}>SideNote <small style={{ fontSize: 11, fontWeight: 500, color: '#9ca3af' }}>{APP_VERSION}</small> · {TAB_META[tab].label}</strong>
+              <strong style={{ fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                SideNote
+                <small style={{ fontSize: 10, fontWeight: 600, color: '#6b7280', background: '#f3f4f6', padding: '1px 5px', borderRadius: 4 }}>웹 {APP_VERSION}</small>
+                {exeVersion && (
+                  <small
+                    title={exeVersion !== APP_VERSION ? `PC 앱(.exe)이 구버전(${exeVersion})입니다. 설정에서 업데이트하거나 새 설치파일을 실행해 주세요.` : `PC 앱(.exe) 최신 버전 (${exeVersion})`}
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 700,
+                      color: exeVersion !== APP_VERSION ? '#b45309' : '#047857',
+                      background: exeVersion !== APP_VERSION ? '#fef3c7' : '#ecfdf5',
+                      padding: '1px 5px',
+                      borderRadius: 4
+                    }}
+                  >
+                    EXE {exeVersion}
+                  </small>
+                )}
+                <span style={{ color: '#9ca3af' }}>·</span> {TAB_META[tab].label}
+              </strong>
               <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                 <button
                   className="btn-ghost"
@@ -761,6 +793,7 @@ export default function App() {
           isLoggedIn={Boolean(session)}
           onLogout={() => supabase.auth.signOut()}
           onRunBackupNow={runLocalBackup}
+          exeVersion={exeVersion}
         />
       )}
     </div>
