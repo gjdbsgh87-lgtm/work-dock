@@ -187,21 +187,28 @@ function getWeekRange(baseDateStr: string) {
 
 
 
+function extractStopMeta(rawLine: string) {
+  let line = rawLine.trim();
+  let companyId = '';
+  let bizNo = '';
+  const metaMatch = line.match(/\s*\{\{([^}]+)\}\}\s*$/);
+  if (metaMatch) {
+    line = line.slice(0, metaMatch.index).trim();
+    for (const part of metaMatch[1].split('|')) {
+      if (part.startsWith('#id:')) companyId = part.slice(4).trim();
+      else if (part.startsWith('#biz:')) bizNo = part.slice(5).replace(/[^0-9]/g, '');
+    }
+  }
+  return { line, companyId, bizNo };
+}
+
 function parseMemoStops(memo?: string): ParsedRouteStop[] {
   if (!memo) return [];
   const stops: ParsedRouteStop[] = [];
   for (const rawLine of memo.split(/\r?\n/)) {
-    let line = rawLine.trim();
-    let companyId = '';
-    let bizNo = '';
-    const metaMatch = line.match(/\s*\{\{([^}]+)\}\}\s*$/);
-    if (metaMatch) {
-      line = line.slice(0, metaMatch.index).trim();
-      for (const part of metaMatch[1].split('|')) {
-        if (part.startsWith('#id:')) companyId = part.slice(4).trim();
-        else if (part.startsWith('#biz:')) bizNo = part.slice(5).replace(/[^0-9]/g, '');
-      }
-    }
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('🗺️') || trimmed.startsWith('📝')) continue;
+    const { line, companyId, bizNo } = extractStopMeta(trimmed);
     const m = line.match(/^(\d+)\.\s*(?:\[([^\]]+)\])?\s*(.+)$/);
     if (m) {
       const body = (m[3] || '').trim();
@@ -218,6 +225,13 @@ function parseMemoStops(memo?: string): ParsedRouteStop[] {
           ...(bizNo ? { bizNo } : {})
         });
       }
+    } else if (stops.length > 0 && !/^https?:\/\//.test(line)) {
+      // 여러 줄로 입력된 업무 메모가 다음 줄로 넘어간 경우 직전 정차지 메모에 안전하게 병합
+      const last = stops[stops.length - 1];
+      if (line) last.note = last.note ? `${last.note}
+${line}` : line;
+      if (!last.companyId && companyId) last.companyId = companyId;
+      if (!last.bizNo && bizNo) last.bizNo = bizNo;
     }
   }
   return stops;
@@ -1834,8 +1848,14 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                     {(memoBody || mapLink) && (() => {
                       const stops = parseMemoStops(memoBody);
                       const nonStopLines = stops.length > 0
-                        ? memoBody.split(/\r?\n/).filter((l) => !/^\d+\./.test(l.trim())).join('\n').trim()
-                        : memoBody;
+                        ? memoBody
+                            .split(/\r?\n/)
+                            .filter((l) => l.trim().startsWith('📝'))
+                            .map((l) => l.replace(/\s*\{\{[^}]+\}\}\s*/g, '').trim())
+                            .filter(Boolean)
+                            .join('\n')
+                            .trim()
+                        : memoBody.replace(/\s*\{\{[^}]+\}\}\s*/g, '').trim();
                       return (
                         <div style={{ marginLeft: 20, marginTop: 4, padding: '6px 8px', borderRadius: 7, background: '#f9fafb', fontSize: 11, color: '#374151', whiteSpace: 'pre-wrap', lineHeight: 1.45, wordBreak: 'break-word', display: 'flex', flexDirection: 'column', gap: 5 }}>
                           {nonStopLines && <div>{nonStopLines}</div>}

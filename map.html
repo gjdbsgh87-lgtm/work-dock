@@ -4200,7 +4200,7 @@
           ordered.forEach((m, i) => {
             const c = getConstraint(m.id);
             const wt = c.workType ? `[${c.workType}] ` : '';
-            const rawNote = (c.timeNote || '').trim();
+            const rawNote = (c.timeNote || '').replace(/\r?\n+/g, ' / ').trim();
             const notePart = rawNote ? ` - ${rawNote}` : '';
             const rawStoreName = String(m.name || '').trim();
             const metaParts = [];
