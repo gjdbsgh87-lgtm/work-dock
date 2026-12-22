@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Bell, FileJson, FolderOpen, HardDrive, LogOut, Monitor, RefreshCw, X } from 'lucide-react';
 import { APP_VERSION, FontOption, TAB_META, THEME_PRESETS, TabId, UserPrefs } from '../lib/theme';
-import { getSavedGeminiKey, saveGeminiKey, saveGeminiKeyCloud } from '../lib/serialOcr';
+import { getSavedGeminiKey, getSavedKakaoKey, saveGeminiKey, saveGeminiKeyCloud, saveKakaoKey, saveKakaoKeyCloud } from '../lib/serialOcr';
 import { supabase } from '../lib/supabase';
 import { disableWebPush, enableWebPush, getCurrentPushSubscription, isPushSupported, sendTestWebPush } from '../lib/pushClient';
 
@@ -42,6 +42,9 @@ export function SettingsModal({
   const [geminiKey, setGeminiKey] = useState(() => getSavedGeminiKey());
   const [geminiSaved, setGeminiSaved] = useState(false);
   const [geminiStatus, setGeminiStatus] = useState('');
+  const [kakaoKey, setKakaoKey] = useState(() => getSavedKakaoKey());
+  const [kakaoSaved, setKakaoSaved] = useState(false);
+  const [kakaoStatus, setKakaoStatus] = useState('');
   const [backupView, setBackupView] = useState<BackupPreview | null>(null);
   const [backupQuery, setBackupQuery] = useState('');
   const backupFileRef = useRef<HTMLInputElement | null>(null);
@@ -58,6 +61,7 @@ export function SettingsModal({
       getCurrentPushSubscription().then((s) => setPushOn(Boolean(s)));
     }
     setGeminiKey(getSavedGeminiKey());
+    setKakaoKey(getSavedKakaoKey());
   }, [isDesktop, isLoggedIn]);
 
   const moveTab = (idx: number, dir: -1 | 1) => {
@@ -318,6 +322,42 @@ export function SettingsModal({
             </button>
           </div>
           {geminiStatus && <div style={{ fontSize: 10, color: '#3730a3', fontWeight: 600 }}>{geminiStatus}</div>}
+        </div>
+
+        <div style={{ padding: 10, borderRadius: 10, background: '#fefce8', border: '1px solid #fde047', display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <strong style={{ fontSize: 12, color: '#854d0e' }}>🗺️ 카카오 로컬 REST API 키 (지도 자동 좌표변환 100%)</strong>
+          <div style={{ fontSize: 11, color: '#a16207', lineHeight: 1.45 }}>
+            무료 카카오 REST API 키를 한 번 넣으면 신규·수기 등록 업체 주소가 건물 단위로 100% 자동 핀 생성되며 PC 독·웹·모바일에 자동 공유됩니다.
+          </div>
+          <div style={{ display: 'flex', gap: 5 }}>
+            <input
+              type="password"
+              value={kakaoKey}
+              onChange={(e) => { setKakaoKey(e.target.value); setKakaoSaved(false); setKakaoStatus(''); }}
+              placeholder="카카오 REST API 키 입력..."
+              style={{ flex: 1, fontSize: 11, padding: '5px 8px', background: '#fff' }}
+            />
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={async () => {
+                if (isLoggedIn) {
+                  setKakaoStatus('동기화 중...');
+                  const res = await saveKakaoKeyCloud(kakaoKey, supabase);
+                  setKakaoSaved(true);
+                  setKakaoStatus(res.synced ? 'PC 독·웹·모바일 클라우드 동기화 완료 ✓' : `이 기기 저장됨 (${res.error || '오프라인'})`);
+                } else {
+                  saveKakaoKey(kakaoKey);
+                  setKakaoSaved(true);
+                  setKakaoStatus('이 기기에 저장됨 (로그인 시 자동 동기화)');
+                }
+              }}
+              style={{ fontSize: 11, padding: '5px 10px' }}
+            >
+              {kakaoSaved ? '저장됨 ✓' : '저장'}
+            </button>
+          </div>
+          {kakaoStatus && <div style={{ fontSize: 10, color: '#854d0e', fontWeight: 600 }}>{kakaoStatus}</div>}
         </div>
 
         <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>

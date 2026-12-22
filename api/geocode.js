@@ -72,7 +72,26 @@ export default async function handler(req, res) {
     }
   }
 
-  // 2순위: Nominatim 다단계 (전체 -> 도로명+번호 -> 도로명 -> 동/읍/면/리)
+  // 2순위: Photon (무료 OSM 기반, 대량 요청 시 Nominatim 429 차단 우회)
+  async function queryPhoton(text) {
+    if (!text) return null;
+    try {
+      const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(text)}&limit=1`;
+      const r = await fetch(url, { headers: { 'User-Agent': 'SideNoteHaramMap/7.2' } });
+      if (!r.ok) return null;
+      const data = await r.json();
+      const feat = data && Array.isArray(data.features) ? data.features[0] : null;
+      if (!feat || !feat.geometry || !Array.isArray(feat.geometry.coordinates)) return null;
+      const [lng, lat] = feat.geometry.coordinates;
+      // 대한민국 위경도 범위 확인 (33~39, 124~132)
+      if (lat < 33 || lat > 39 || lng < 124 || lng > 132) return null;
+      return { lat: Number(lat), lng: Number(lng), displayName: feat.properties?.name || text };
+    } catch {
+      return null;
+    }
+  }
+
+  // 3순위: Nominatim 다단계 (전체 -> 도로명+번호 -> 도로명 -> 동/읍/면/리)
   async function queryNominatim(text) {
     const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=kr&q=${encodeURIComponent(text)}`;
     const r = await fetch(url, {
@@ -109,7 +128,22 @@ export default async function handler(req, res) {
   const qNorm = normKrAddr(q);
 
   try {
-    let hit = await queryNominatim(qNorm || q);
+    let hit = await queryPhoton(qNorm || q);
+    if (hit) {
+      return res.status(200).json({ ...hit, source: 'photon', precision: 'building' });
+    }
+    const pRoad = qNorm.match(/^(.+?(?:로|길)\s*\d+(?:-\d+)?)/);
+    if (pRoad && pRoad[1] !== qNorm) {
+      hit = await queryPhoton(pRoad[1]);
+      if (hit) return res.status(200).json({ ...hit, source: 'photon_road', precision: 'building' });
+    }
+    const pGuDong = qNorm.match(/([가-힣]+(?:구|군|시))\s+([가-힣0-9]+(?:동|읍|면|로|길))/);
+    if (pGuDong) {
+      hit = await queryPhoton(`${pGuDong[1]} ${pGuDong[2]}`);
+      if (hit) return res.status(200).json({ ...hit, source: 'photon_gu_dong', precision: 'dong' });
+    }
+
+    hit = await queryNominatim(qNorm || q);
     if (hit) {
       return res.status(200).json({ ...hit, source: 'nominatim', precision: 'building' });
     }

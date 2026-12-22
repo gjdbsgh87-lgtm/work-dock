@@ -1917,7 +1917,44 @@
           if (normalized.length > 0) {
             allMerchants = normalized;
             await saveMerchantsToDB(allMerchants);
-            showToast(`SideNote DB 최신 동기화 완료 (${allMerchants.length}곳${unlocated.length ? ` · 좌표미등록 ${unlocated.length}곳 검색가능` : ''})`);
+            showToast(`SideNote DB 최신 동기화 완료 (${allMerchants.length}곳${unlocated.length ? ` · 신규 좌표 자동변환 중...` : ''})`);
+          }
+          // 주소가 있는 좌표미등록 업체는 열자마자 자동으로 주소 위치에 핀 생성 & DB 저장
+          const autoGeoTargets = unlocated.filter((u) => String(u.address || '').trim()).slice(0, 30);
+          if (autoGeoTargets.length > 0) {
+            (async () => {
+              let autoAdded = 0;
+              for (const raw of autoGeoTargets) {
+                const geo = await geocodeAddress(cleanAddrForGeocode(raw.address), raw.name || '').catch(() => null);
+                if (geo && Number.isFinite(Number(geo.lat)) && Number.isFinite(Number(geo.lng))) {
+                  raw.lat = Number(geo.lat);
+                  raw.lng = Number(geo.lng);
+                  raw.isPrecise = geo.precision === 'building' || String(geo.source || '').startsWith('kakao');
+                  const norm = normalizeMerchant(raw, allMerchants.length);
+                  if (norm) {
+                    const uIdx = unlocatedMerchants.indexOf(raw);
+                    if (uIdx >= 0) unlocatedMerchants.splice(uIdx, 1);
+                    allMerchants.push(norm);
+                    autoAdded++;
+                    if (norm.dbId) {
+                      supabaseAuthedFetch(`/rest/v1/companies?id=eq.${encodeURIComponent(norm.dbId)}`, {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json', 'Prefer': 'return=minimal' },
+                        body: JSON.stringify({ lat: norm.lat, lng: norm.lng, is_precise: norm.isPrecise })
+                      }).catch(() => {});
+                    }
+                  }
+                }
+                await new Promise((r) => setTimeout(r, 250));
+              }
+              if (autoAdded > 0) {
+                await saveMerchantsToDB(allMerchants).catch(() => {});
+                updateCountBadges();
+                rebuildRegionDropdowns();
+                renderMapMarkers(false);
+                showToast(`📍 신규/수기 업체 ${autoAdded}곳 주소 위치에 핀 자동 생성 완료!`);
+              }
+            })();
           }
           // 좌표 복원된 업체를 백그라운드로 Supabase에도 저장
           if (backfillToDb.length > 0) {

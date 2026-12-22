@@ -57,6 +57,56 @@ export async function syncGeminiKeyFromSession(
       // ignore offline
     }
   }
+
+  // 카카오 로컬 REST API 키도 동일하게 전 기기 클라우드 동기화
+  const cloudKakao = String(session.user.user_metadata?.sidenote_kakao_rest_key || '').trim();
+  const localKakao = getSavedKakaoKey();
+  if (cloudKakao) {
+    if (cloudKakao !== localKakao) saveKakaoKey(cloudKakao);
+  } else if (localKakao) {
+    try {
+      await supabaseClient.auth.updateUser({ data: { sidenote_kakao_rest_key: localKakao } });
+    } catch {
+      // ignore offline
+    }
+  }
+}
+
+export const KAKAO_KEY_STORAGE = 'sidenote_kakao_rest_key';
+
+export function getSavedKakaoKey(): string {
+  try {
+    return (localStorage.getItem(KAKAO_KEY_STORAGE) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function saveKakaoKey(key: string) {
+  try {
+    const clean = key.trim();
+    if (clean) localStorage.setItem(KAKAO_KEY_STORAGE, clean);
+    else localStorage.removeItem(KAKAO_KEY_STORAGE);
+  } catch {
+    // ignore
+  }
+}
+
+export async function saveKakaoKeyCloud(
+  key: string,
+  supabaseClient: { auth: { updateUser: (arg: { data: Record<string, unknown> }) => Promise<{ error: any }> } }
+): Promise<{ synced: boolean; error?: string }> {
+  const clean = key.trim();
+  saveKakaoKey(clean);
+  try {
+    const { error } = await supabaseClient.auth.updateUser({
+      data: { sidenote_kakao_rest_key: clean }
+    });
+    if (error) return { synced: false, error: error.message };
+    return { synced: true };
+  } catch (err: any) {
+    return { synced: false, error: String(err?.message || err) };
+  }
 }
 
 let tesseractLoadPromise: Promise<any> | null = null;

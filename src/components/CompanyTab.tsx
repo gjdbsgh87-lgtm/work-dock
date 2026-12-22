@@ -697,23 +697,41 @@ export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDay
       setTimeout(() => setUploadMsg(''), 3500);
       return;
     }
+    let hasKakao = Boolean((localStorage.getItem('sidenote_kakao_rest_key') || '').trim());
+    if (!hasKakao) {
+      try {
+        const stUrl = window.location.protocol === 'file:' ? 'https://work-dock-phi.vercel.app/api/geocode?status=1' : '/api/geocode?status=1';
+        const st = await (await fetch(stUrl)).json();
+        if (st && st.kakaoConfigured) hasKakao = true;
+      } catch {}
+    }
+
     let okCount = 0;
     let failCount = 0;
-    for (let i = 0; i < missing.length; i++) {
-      const c = missing[i];
-      setUploadMsg(`📍 지도 좌표 변환 중... (${i + 1}/${missing.length}) ${c.name}`);
-      const geo = await geocodeAddressForCompany(c.address, c.name);
-      if (geo) {
-        const { error } = await supabase.from('companies').update(geo).eq('id', c.id);
-        if (!error) okCount++;
-        else failCount++;
-      } else {
-        failCount++;
+    const BATCH = hasKakao ? 5 : 1;
+    for (let i = 0; i < missing.length; i += BATCH) {
+      const slice = missing.slice(i, i + BATCH);
+      setUploadMsg(`📍 좌표 변환 중... (${Math.min(i + slice.length, missing.length)}/${missing.length}) ${slice[0].name}${hasKakao ? '' : ' [무료엔진]'}`);
+      await Promise.all(
+        slice.map(async (c) => {
+          const geo = await geocodeAddressForCompany(c.address, c.name);
+          if (geo) {
+            const { error } = await supabase.from('companies').update(geo).eq('id', c.id);
+            if (!error) okCount++;
+            else failCount++;
+          } else {
+            failCount++;
+          }
+        })
+      );
+      if (!hasKakao && i + BATCH < missing.length) {
+        await new Promise((r) => setTimeout(r, 350));
       }
     }
-    setUploadMsg(`📍 지도 좌표 변환 완료! 성공 ${okCount}곳${failCount > 0 ? ` · 실패 ${failCount}곳` : ''}`);
+    const hint = !hasKakao && failCount > 0 ? ' (💡 설정에 무료 카카오 REST API 키를 넣으면 100% 변환됩니다)' : '';
+    setUploadMsg(`📍 지도 좌표 변환 완료! 성공 ${okCount}곳${failCount > 0 ? ` · 실패 ${failCount}곳` : ''}${hint}`);
     await loadAll();
-    setTimeout(() => setUploadMsg(''), 6000);
+    setTimeout(() => setUploadMsg(''), 8000);
   };
 
   const saveCompany = async (e: React.FormEvent) => {
