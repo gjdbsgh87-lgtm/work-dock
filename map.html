@@ -1858,20 +1858,83 @@
         console.warn('IndexedDB load warning:', e);
       }
 
+      let haramArr = [];
+      for (const hUrl of ['/api/haram-coords', 'https://haram-store-dashboard.vercel.app/merchants.json', './merchants.json']) {
+        try {
+          const hRes = await fetch(hUrl, { cache: 'no-store' });
+          if (!hRes.ok) continue;
+          const hJson = await hRes.json();
+          const hList = Array.isArray(hJson) ? hJson : (hJson.merchants || hJson.data || hJson.items || []);
+          if (hList.length > 0) { haramArr = hList; break; }
+        } catch (e) {}
+      }
+
+      const coordByDbId = new Map();
+      const coordByBiz = new Map();
+      const coordByName = new Map();
+      const regCoord = (item) => {
+        const lat = Number(item.lat);
+        const lng = Number(item.lng);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) return;
+        const c = { lat, lng, isPrecise: item.isPrecise === true || item.is_precise === true };
+        if (item.dbId) coordByDbId.set(String(item.dbId), c);
+        const biz = String(item.bizNo || item.biz_no || '').replace(/[^0-9]/g, '');
+        const nm = String(item.name || '').trim().toLowerCase();
+        if (biz) coordByBiz.set(biz, c);
+        if (nm) coordByName.set(nm, c);
+      };
+      // 1) 기존 IndexedDB 좌표 먼저 등록, 2) haram-store-dashboard 원본 좌표로 덮어쓰기
+      for (const item of allMerchants) regCoord(item);
+      for (const item of haramArr) regCoord(item);
+
       try {
         const supaList = await fetchMerchantsFromSideNoteSupabase();
         if (supaList.length > 0) {
-          allMerchants = supaList.map((item, i) => normalizeMerchant(item, i)).filter(Boolean);
+          const backfillToDb = [];
+          for (const item of supaList) {
+            const hasLatLng = item.lat != null && item.lng != null && Number.isFinite(Number(item.lat)) && Number.isFinite(Number(item.lng));
+            if (!hasLatLng) {
+              const biz = String(item.bizNo || '').replace(/[^0-9]/g, '');
+              const nm = String(item.name || '').trim().toLowerCase();
+              const found = (item.dbId && coordByDbId.get(String(item.dbId))) || (biz && coordByBiz.get(biz)) || (nm && coordByName.get(nm));
+              if (found) {
+                item.lat = found.lat;
+                item.lng = found.lng;
+                item.isPrecise = found.isPrecise;
+                if (item.dbId) backfillToDb.push(item);
+              }
+            }
+          }
+          const normalized = supaList.map((item, i) => normalizeMerchant(item, i)).filter(Boolean);
+          if (normalized.length > 0) {
+            allMerchants = normalized;
+            await saveMerchantsToDB(allMerchants);
+            showToast(`SideNote DB 최신 동기화 완료 (${allMerchants.length}곳)`);
+          }
+          // 좌표 복원된 업체를 백그라운드로 Supabase에도 저장
+          if (backfillToDb.length > 0) {
+            (async () => {
+              const BATCH = 25;
+              for (let i = 0; i < backfillToDb.length; i += BATCH) {
+                await Promise.all(
+                  backfillToDb.slice(i, i + BATCH).map((m) =>
+                    supabaseAuthedFetch(`/rest/v1/companies?id=eq.${encodeURIComponent(m.dbId)}`, {
+                      method: 'PATCH',
+                      headers: { 'Content-Type': 'application/json', 'Prefer': 'return=minimal' },
+                      body: JSON.stringify({ lat: m.lat, lng: m.lng, is_precise: m.isPrecise })
+                    }).catch(() => {})
+                  )
+                );
+              }
+            })();
+          }
+        } else if (allMerchants.length === 0 && haramArr.length > 0) {
+          allMerchants = haramArr.map((item, i) => normalizeMerchant(item, i)).filter(Boolean);
           await saveMerchantsToDB(allMerchants);
-          showToast(`SideNote DB 최신 동기화 완료 (${allMerchants.length}곳)`);
         }
       } catch (e) {
         console.log('SideNote DB 로드 생략:', e.message);
       }
-
-      // haram-store-dashboard.vercel.app 원본 좌표를 최우선 적용 (로그인 시 1회 자동 DB 덮어쓰기)
-      const needDbOverwrite = localStorage.getItem('sidenote_haram_coords_synced_v561') !== '1';
-      await applyHaramDashboardCoords(needDbOverwrite);
 
       renderOriginUI();
       renderOriginMarker();
@@ -3907,7 +3970,7 @@
       const pageSize = 1000;
       const mergedById = new Map();
       while (true) {
-        const path = `/rest/v1/companies?select=id,name,vzon_id,biz_no,owner_name,van,merchant_count,tid_count,biz_type,corp_name,biz_category,biz_item,biz_status,tax_type,open_date,close_date,memo,installed_equipments,support_history,address,tel,mobile,lat,lng,is_precise,sido,road_addr,jibun_addr,detail_addr&lat=not.is.null&lng=not.is.null&order=name.asc`;
+        const path = `/rest/v1/companies?select=id,name,vzon_id,biz_no,owner_name,van,merchant_count,tid_count,biz_type,corp_name,biz_category,biz_item,biz_status,tax_type,open_date,close_date,memo,installed_equipments,support_history,address,tel,mobile,lat,lng,is_precise,sido,road_addr,jibun_addr,detail_addr&order=name.asc`;
         let res = await supabaseAuthedFetch(path, {
           headers: { 'Range': `${from}-${from + pageSize - 1}` }
         });
@@ -3933,6 +3996,11 @@
             prev.tidCount += Number(r.tid_count || 0);
             prev.merchantCount += Number(r.merchant_count || 0);
             if (!prev.ceo && r.owner_name) prev.ceo = r.owner_name;
+            if ((prev.lat == null || !Number.isFinite(prev.lat)) && r.lat != null && r.lng != null) {
+              prev.lat = Number(r.lat);
+              prev.lng = Number(r.lng);
+              prev.isPrecise = Boolean(r.is_precise);
+            }
             if (!prev.phone && (r.mobile || r.tel)) prev.phone = r.mobile || r.tel;
             if (!prev.memo && r.memo) prev.memo = r.memo;
             else if (prev.memo && r.memo && !prev.memo.includes(r.memo)) prev.memo += ' / ' + r.memo;
@@ -3969,8 +4037,8 @@
               jibunAddr: r.jibun_addr || '',
               detailAddr: r.detail_addr || '',
               sido: r.sido || '',
-              lat: Number(r.lat),
-              lng: Number(r.lng),
+              lat: r.lat != null && r.lat !== '' ? Number(r.lat) : null,
+              lng: r.lng != null && r.lng !== '' ? Number(r.lng) : null,
               isPrecise: Boolean(r.is_precise)
             });
           }
