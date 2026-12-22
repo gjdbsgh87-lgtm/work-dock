@@ -370,17 +370,22 @@ export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDay
           [];
         if (targets.length > 0) {
           for (const t of targets) {
-            const patch: Record<string, unknown> = {
-              installed_equipments: Array.isArray(m.installedEquipments) ? m.installedEquipments : [],
-              support_history: Array.isArray(m.supportHistory) ? m.supportHistory : []
-            };
+            const patch: Record<string, unknown> = {};
+            const hasEquip = Array.isArray(m.installedEquipments) && m.installedEquipments.length > 0;
+            const hasHist = Array.isArray(m.supportHistory) && m.supportHistory.length > 0;
+            if (hasEquip || (m.equipOk !== false && (!t.installed_equipments || t.installed_equipments.length === 0))) {
+              patch.installed_equipments = Array.isArray(m.installedEquipments) ? m.installedEquipments : [];
+            }
+            if (hasHist || (m.histOk !== false && (!t.support_history || t.support_history.length === 0))) {
+              patch.support_history = Array.isArray(m.supportHistory) ? m.supportHistory : [];
+            }
             if (!t.vzon_id && v) patch.vzon_id = v;
             if (!t.owner_name && m.ownerName) patch.owner_name = String(m.ownerName).trim();
             if (!t.address && m.address) patch.address = String(m.address).trim();
             if (!t.tel && m.tel) patch.tel = String(m.tel).trim();
             if (!t.mobile && m.mobile) patch.mobile = String(m.mobile).trim();
             if (!t.van && m.van) patch.van = String(m.van).trim();
-            updates.set(t.id, patch);
+            if (Object.keys(patch).length > 0) updates.set(t.id, patch);
           }
         } else if (rawName) {
           const dedupKey = v || b || n;
@@ -409,6 +414,16 @@ export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDay
       if (list.length === 0 && newInserts.length === 0) {
         setUploadMsg('반영할 가맹점 데이터가 없습니다.');
         return;
+      }
+      const geoTargets = newInserts.filter((r) => String(r.address || '').trim()).slice(0, 40);
+      for (let gi = 0; gi < geoTargets.length; gi++) {
+        setUploadMsg(`📍 신규 업체 지도 좌표 변환 중... (${gi + 1}/${geoTargets.length})`);
+        const geo = await geocodeAddressForCompany(String(geoTargets[gi].address || ''), String(geoTargets[gi].name || ''));
+        if (geo) {
+          geoTargets[gi].lat = geo.lat;
+          geoTargets[gi].lng = geo.lng;
+          geoTargets[gi].is_precise = geo.is_precise;
+        }
       }
       const BATCH = 25;
       for (let i = 0; i < newInserts.length; i += BATCH) {
@@ -637,14 +652,109 @@ export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDay
     }
   };
 
+  const geocodeAddressForCompany = async (address?: string | null, name?: string | null): Promise<{ lat: number; lng: number; is_precise: boolean } | null> => {
+    const cleaned = String(address || '')
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/\b(?:지하|B)?\d+\s*층(?:\s*일부)?\b/g, ' ')
+      .replace(/\b\d+\s*호(?:\s*일부)?\b/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const q = cleaned || String(name || '').trim();
+    if (!q) return null;
+    try {
+      const headers: Record<string, string> = {};
+      try {
+        const localKey = (localStorage.getItem('sidenote_kakao_rest_key') || '').trim();
+        if (localKey) headers['x-kakao-key'] = localKey;
+      } catch {}
+      const qs = `q=${encodeURIComponent(q)}${name ? `&name=${encodeURIComponent(name.trim())}` : ''}`;
+      const urls =
+        window.location.protocol === 'file:'
+          ? [`https://work-dock-phi.vercel.app/api/geocode?${qs}`]
+          : [`/api/geocode?${qs}`, `https://work-dock-phi.vercel.app/api/geocode?${qs}`];
+      for (const u of urls) {
+        try {
+          const res = await fetch(u, { headers });
+          if (!res.ok) continue;
+          const data = await res.json();
+          if (data && Number.isFinite(Number(data.lat)) && Number.isFinite(Number(data.lng))) {
+            return {
+              lat: Number(data.lat),
+              lng: Number(data.lng),
+              is_precise: data.precision === 'building' || String(data.source || '').startsWith('kakao')
+            };
+          }
+        } catch {}
+      }
+    } catch {}
+    return null;
+  };
+
+  const syncMissingCoords = async () => {
+    const missing = companies.filter((c) => (c.lat == null || c.lng == null) && (c.address || '').trim());
+    if (missing.length === 0) {
+      setUploadMsg('모든 업체에 지도 좌표가 이미 등록되어 있습니다.');
+      setTimeout(() => setUploadMsg(''), 3500);
+      return;
+    }
+    let okCount = 0;
+    let failCount = 0;
+    for (let i = 0; i < missing.length; i++) {
+      const c = missing[i];
+      setUploadMsg(`📍 지도 좌표 변환 중... (${i + 1}/${missing.length}) ${c.name}`);
+      const geo = await geocodeAddressForCompany(c.address, c.name);
+      if (geo) {
+        const { error } = await supabase.from('companies').update(geo).eq('id', c.id);
+        if (!error) okCount++;
+        else failCount++;
+      } else {
+        failCount++;
+      }
+    }
+    setUploadMsg(`📍 지도 좌표 변환 완료! 성공 ${okCount}곳${failCount > 0 ? ` · 실패 ${failCount}곳` : ''}`);
+    await loadAll();
+    setTimeout(() => setUploadMsg(''), 6000);
+  };
+
   const saveCompany = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.name.trim()) return;
-    const payload = { ...form, name: form.name.trim(), van: form.van.trim().toUpperCase() };
+    const payload: Record<string, unknown> = {
+      ...form,
+      name: form.name.trim(),
+      van: form.van.trim().toUpperCase()
+    };
+    const prevComp = editingId ? companies.find((c) => c.id === editingId) : undefined;
+    const addrTrim = String(form.address || '').trim();
+    const needGeocode = Boolean(
+      addrTrim && (
+        !prevComp ||
+        (prevComp.address || '').trim() !== addrTrim ||
+        prevComp.lat == null ||
+        prevComp.lng == null
+      )
+    );
+    if (needGeocode) {
+      setUploadMsg('📍 주소 → 지도 좌표 변환 중...');
+      const geo = await geocodeAddressForCompany(addrTrim, form.name.trim());
+      if (geo) {
+        payload.lat = geo.lat;
+        payload.lng = geo.lng;
+        payload.is_precise = geo.is_precise;
+      }
+    }
     if (editingId) {
       await supabase.from('companies').update(payload).eq('id', editingId);
     } else {
-      await safeInsert('companies', payload, `업체 등록: ${payload.name}`);
+      await safeInsert('companies', payload, `업체 등록: ${String(payload.name)}`);
+    }
+    if (needGeocode) {
+      setUploadMsg(
+        payload.lat != null
+          ? `✅ '${form.name.trim()}' 저장 + 지도 좌표 자동 등록 완료!`
+          : `⚠️ '${form.name.trim()}' 저장됨 (주소 좌표 변환 실패 — 지도에서 주소 확인)`
+      );
+      setTimeout(() => setUploadMsg(''), 4500);
     }
     setForm(EMPTY_FORM);
     setEditingId(null);
@@ -727,6 +837,7 @@ export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDay
   };
 
   const coordCount = companies.filter((c) => c.lat != null && c.lng != null).length;
+  const missingCoordCount = companies.filter((c) => (c.lat == null || c.lng == null) && (c.address || '').trim()).length;
 
   const filtered = companies.filter((c) => {
     if (hideClosed && c.biz_status === '폐업자') return false;
@@ -782,6 +893,16 @@ export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDay
           조회 {filtered.length} / {companies.length}곳{coordCount > 0 ? ` · 📍${coordCount}` : ''}
         </span>
         <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
+          {missingCoordCount > 0 && (
+            <button
+              type="button"
+              onClick={syncMissingCoords}
+              title="수기 등록 등 좌표가 비어 있는 업체를 지도 핀으로 일괄 변환"
+              style={{ fontSize: 11, padding: '4px 8px', borderRadius: 7, background: '#fff7ed', border: '1px solid #fdba74', color: '#c2410c', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 700, whiteSpace: 'nowrap', flexShrink: 0 }}
+            >
+              📍 좌표변환({missingCoordCount})
+            </button>
+          )}
           {Boolean((window as any).electronAPI?.isDesktop) && (
             <button
               type="button"

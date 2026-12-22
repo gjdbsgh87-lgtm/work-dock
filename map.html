@@ -1861,9 +1861,9 @@
       try {
         const supaList = await fetchMerchantsFromSideNoteSupabase();
         if (supaList.length > 0) {
-          const cnt = upsertMerchants(supaList);
+          allMerchants = supaList.map((item, i) => normalizeMerchant(item, i)).filter(Boolean);
           await saveMerchantsToDB(allMerchants);
-          showToast(`SideNote DB 자동 동기화 완료 (${cnt}곳)`);
+          showToast(`SideNote DB 최신 동기화 완료 (${allMerchants.length}곳)`);
         }
       } catch (e) {
         console.log('SideNote DB 로드 생략:', e.message);
@@ -2017,13 +2017,26 @@
     // =========================================================================
     // 8. Popup & Map Rendering (클러스터 / 전체 / 도 / 시 / 군 / 구 / 동 / 전부 숨기기)
     // =========================================================================
+    function buildParkingQuery(addr, name) {
+      const cleaned = String(addr || '')
+        .replace(/\([^)]*\)/g, ' ')
+        .replace(/\b(?:지하|B)?\d+\s*층(?:\s*일부)?\b/g, ' ')
+        .replace(/\b\d+\s*호(?:\s*일부)?\b/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const base = cleaned || String(name || '').trim();
+      return base ? `${base} 주차장` : '주변 주차장';
+    }
+
     function getNavUrls(m) {
       const encName = encodeURIComponent(m.name || '목적지');
+      const encParking = encodeURIComponent(buildParkingQuery(m.address, m.name));
       return {
         kakao: `https://map.kakao.com/link/to/${encName},${m.lat},${m.lng}`,
         naver: `https://map.naver.com/p/directions/-/${m.lng},${m.lat},${encName}/-/car`,
         tmap: `tmap://route?goalname=${encName}&goalx=${m.lng}&goaly=${m.lat}`,
-        roadview: `https://map.kakao.com/link/roadview/${m.lat},${m.lng}`
+        roadview: `https://map.kakao.com/link/roadview/${m.lat},${m.lng}`,
+        parking: `https://map.naver.com/p/search/${encParking}`
       };
     }
 
@@ -2090,7 +2103,7 @@
           ${buildVanBadgesHtml(m)}
           ${regionTag ? `<div class="popup-region">${escapeHtml(regionTag)}</div>` : ''}
           <div><b>주소:</b> ${escapeHtml(cleanDisplayAddr(m.address))}</div>
-          ${m.ceo ? `<div><b>대표자:</b> ${escapeHtml(m.ceo)}</div>` : ''}
+          <div><b>대표자:</b> ${m.ceo ? escapeHtml(m.ceo) : '<span style="color:#94a3b8;">미등록</span>'}</div>
           ${m.phone ? `<div><b>연락처:</b> <a href="tel:${escapeHtml(m.phone)}">${escapeHtml(m.phone)}</a></div>` : ''}
           ${m.bizNo ? `<div><b>사업자번호:</b> ${escapeHtml(m.bizNo)}</div>` : ''}
           ${bizStatusStr ? `<div><b>구분/상태:</b> ${escapeHtml(bizStatusStr)}</div>` : ''}
@@ -2129,6 +2142,7 @@
             <a class="nav-link-btn nav-naver" href="${nav.naver}" target="_blank" rel="noopener">네이버 길찾기</a>
             <a class="nav-link-btn nav-tmap" href="${nav.tmap}">티맵</a>
             <a class="nav-link-btn nav-roadview" href="${nav.roadview}" target="_blank" rel="noopener">👁️ 로드뷰</a>
+            <a class="nav-link-btn" style="background:#0f766e; color:#fff; border:none;" href="${nav.parking}" target="_blank" rel="noopener" title="매장 주소 주변 건물·공영 주차장 검색">🅿️ 주변주차</a>
             <button type="button" class="nav-link-btn nav-sms" onclick="window.openSmsModal('${encodeURIComponent(m.id)}')">💬 문자</button>
             <button type="button" class="nav-link-btn" style="background:#047857; color:#fff; border:none;" onclick="window.startPickMerchantPin('${encodeURIComponent(m.id)}')">📌 핀이동</button>
           </div>
@@ -3744,6 +3758,7 @@
               <a class="step-nav-mini nav-naver" href="${getNavUrls(m).naver}" target="_blank" rel="noopener">네이버</a>
               <a class="step-nav-mini nav-tmap" href="${getNavUrls(m).tmap}">티맵</a>
               <a class="step-nav-mini nav-roadview" href="${getNavUrls(m).roadview}" target="_blank" rel="noopener">👁️ 로드뷰</a>
+              <a class="step-nav-mini" style="background:#0f766e; color:#fff; border:none;" href="${getNavUrls(m).parking}" target="_blank" rel="noopener" title="매장 주변 주차장 검색">🅿️ 주차장</a>
               <button type="button" class="step-nav-mini nav-sms" onclick="window.openSmsModal('${encId}')">💬 문자</button>
             </div>
           </li>
@@ -3888,24 +3903,24 @@
 
     async function fetchMerchantsFromSideNoteSupabase() {
       if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return [];
-      const session = getSideNoteSession();
-      const token = session ? session.access_token : SUPABASE_ANON_KEY;
-      const out = [];
       let from = 0;
       const pageSize = 1000;
       const mergedById = new Map();
       while (true) {
-        const res = await fetch(
-          `${SUPABASE_URL}/rest/v1/companies?select=id,name,vzon_id,biz_no,owner_name,van,merchant_count,tid_count,biz_type,corp_name,biz_category,biz_item,biz_status,tax_type,open_date,close_date,memo,installed_equipments,support_history,address,tel,mobile,lat,lng,is_precise,sido,road_addr,jibun_addr,detail_addr&lat=not.is.null&lng=not.is.null&order=name.asc`,
-          {
+        const path = `/rest/v1/companies?select=id,name,vzon_id,biz_no,owner_name,van,merchant_count,tid_count,biz_type,corp_name,biz_category,biz_item,biz_status,tax_type,open_date,close_date,memo,installed_equipments,support_history,address,tel,mobile,lat,lng,is_precise,sido,road_addr,jibun_addr,detail_addr&lat=not.is.null&lng=not.is.null&order=name.asc`;
+        let res = await supabaseAuthedFetch(path, {
+          headers: { 'Range': `${from}-${from + pageSize - 1}` }
+        });
+        if (!res) {
+          res = await fetch(`${SUPABASE_URL}${path}`, {
             headers: {
               'apikey': SUPABASE_ANON_KEY,
-              'Authorization': `Bearer ${token}`,
+              'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
               'Range': `${from}-${from + pageSize - 1}`
             }
-          }
-        );
-        if (!res.ok) break;
+          });
+        }
+        if (!res || !res.ok) break;
         const rows = await res.json();
         if (!Array.isArray(rows) || rows.length === 0) break;
         for (const r of rows) {
@@ -3917,8 +3932,16 @@
             if (vanVal && !prev.vans.includes(vanVal)) prev.vans.push(vanVal);
             prev.tidCount += Number(r.tid_count || 0);
             prev.merchantCount += Number(r.merchant_count || 0);
+            if (!prev.ceo && r.owner_name) prev.ceo = r.owner_name;
+            if (!prev.phone && (r.mobile || r.tel)) prev.phone = r.mobile || r.tel;
             if (!prev.memo && r.memo) prev.memo = r.memo;
             else if (prev.memo && r.memo && !prev.memo.includes(r.memo)) prev.memo += ' / ' + r.memo;
+            if ((!prev.installedEquipments || prev.installedEquipments.length === 0) && Array.isArray(r.installed_equipments) && r.installed_equipments.length > 0) {
+              prev.installedEquipments = r.installed_equipments;
+            }
+            if ((!prev.supportHistory || prev.supportHistory.length === 0) && Array.isArray(r.support_history) && r.support_history.length > 0) {
+              prev.supportHistory = r.support_history;
+            }
           } else {
             mergedById.set(key, {
               id: key,
@@ -3996,7 +4019,13 @@
             const wt = c.workType ? `[${c.workType}] ` : '';
             const rawNote = (c.timeNote || '').trim();
             const notePart = rawNote ? ` - ${rawNote}` : '';
-            memoLines.push(`${i + 1}. ${wt}${cleanStoreNameForSms(m.name)}${notePart}`);
+            const rawStoreName = String(m.name || '').trim();
+            const metaParts = [];
+            if (m.dbId) metaParts.push(`#id:${m.dbId}`);
+            const cleanBiz = String(m.bizNo || '').replace(/[^0-9]/g, '');
+            if (cleanBiz) metaParts.push(`#biz:${cleanBiz}`);
+            const metaTag = metaParts.length > 0 ? ` {{${metaParts.join('|')}}}` : '';
+            memoLines.push(`${i + 1}. ${wt}${rawStoreName}${notePart}${metaTag}`);
           });
           memoLines.push(`🗺️ ${shareUrl}`);
 

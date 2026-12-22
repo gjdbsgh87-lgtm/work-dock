@@ -88,6 +88,8 @@ type ParsedRouteStop = {
   workType: string;
   name: string;
   note: string;
+  companyId?: string;
+  bizNo?: string;
 };
 
 type ParsedRoute = {
@@ -189,16 +191,31 @@ function parseMemoStops(memo?: string): ParsedRouteStop[] {
   if (!memo) return [];
   const stops: ParsedRouteStop[] = [];
   for (const rawLine of memo.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    const m = line.match(/^(\d+)\.\s*(?:\[([^\]]+)\])?\s*([^-]+?)(?:\s*-\s*(.+))?$/);
+    let line = rawLine.trim();
+    let companyId = '';
+    let bizNo = '';
+    const metaMatch = line.match(/\s*\{\{([^}]+)\}\}\s*$/);
+    if (metaMatch) {
+      line = line.slice(0, metaMatch.index).trim();
+      for (const part of metaMatch[1].split('|')) {
+        if (part.startsWith('#id:')) companyId = part.slice(4).trim();
+        else if (part.startsWith('#biz:')) bizNo = part.slice(5).replace(/[^0-9]/g, '');
+      }
+    }
+    const m = line.match(/^(\d+)\.\s*(?:\[([^\]]+)\])?\s*(.+)$/);
     if (m) {
-      const name = (m[3] || '').trim();
+      const body = (m[3] || '').trim();
+      const splitIdx = body.search(/\s+-\s+/);
+      const name = (splitIdx >= 0 ? body.slice(0, splitIdx) : body).trim();
+      const note = (splitIdx >= 0 ? body.slice(splitIdx).replace(/^\s+-\s+/, '') : '').trim();
       if (name && !name.startsWith('http')) {
         stops.push({
           order: Number(m[1]),
           workType: (m[2] || '').trim(),
           name,
-          note: (m[4] || '').trim()
+          note,
+          ...(companyId ? { companyId } : {}),
+          ...(bizNo ? { bizNo } : {})
         });
       }
     }
@@ -1016,17 +1033,28 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
       .replace(/[^A-Za-z0-9가-힣]/g, '')
       .toLowerCase();
 
-  const findCompanyForStore = (storeName: string): Company | undefined => {
+  const findCompanyForStore = (storeName: string, companyId?: string, bizNo?: string): Company | undefined => {
+    // 1. DB 고유 ID 완전 일치 (동명 지점 오매칭 100% 차단)
+    if (companyId) {
+      const byId = companies.find((c) => c.id === companyId);
+      if (byId) return byId;
+    }
+    // 2. 사업자번호 숫자 완전 일치
+    const cleanBiz = String(bizNo || '').replace(/[^0-9]/g, '');
+    if (cleanBiz.length >= 9) {
+      const byBiz = companies.find((c) => String(c.biz_no || '').replace(/[^0-9]/g, '') === cleanBiz);
+      if (byBiz) return byBiz;
+    }
     const rawNorm = String(storeName || '').replace(/\s+/g, '').toLowerCase();
     const cleanNorm = normStoreKey(storeName);
     if (!rawNorm && !cleanNorm) return undefined;
-    // 1. exact match
-    let hit = companies.find((c) => {
-      const cn = c.name.replace(/\s+/g, '').toLowerCase();
-      return cn === rawNorm || normStoreKey(c.name) === cleanNorm;
-    });
+    // 3. 원본 상호명 완전 일치 (지점명 괄호 포함)
+    let hit = companies.find((c) => c.name.replace(/\s+/g, '').toLowerCase() === rawNorm);
     if (hit) return hit;
-    // 2. partial include match (min 2 chars)
+    // 4. 정규화 상호명 완전 일치
+    hit = companies.find((c) => normStoreKey(c.name) === cleanNorm);
+    if (hit) return hit;
+    // 5. 부분 포함 일치 (레거시 메모 호환)
     if (cleanNorm.length >= 2) {
       hit = companies.find((c) => {
         const ck = normStoreKey(c.name);
@@ -1072,18 +1100,31 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
     }
   };
 
+  const buildParkingQuery = (addr?: string | null, name?: string) => {
+    const cleaned = String(addr || '')
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/\b(?:지하|B)?\d+\s*층(?:\s*일부)?\b/g, ' ')
+      .replace(/\b\d+\s*호(?:\s*일부)?\b/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const base = cleaned || String(name || '').trim();
+    return base ? `${base} 주차장` : '주변 주차장';
+  };
+
   const getStopNavUrls = (name: string, comp?: Company) => {
     const encName = encodeURIComponent(name || comp?.name || '목적지');
     const lat = comp?.lat;
     const lng = comp?.lng;
     const addr = (comp?.address || '').trim();
+    const encParking = encodeURIComponent(buildParkingQuery(addr, name || comp?.name));
     if (lat != null && lng != null) {
       return {
         hasCoords: true,
         kakao: `https://map.kakao.com/link/to/${encName},${lat},${lng}`,
         naver: `https://map.naver.com/p/directions/-/${lng},${lat},${encName}/-/car`,
         tmap: `tmap://route?goalname=${encName}&goalx=${lng}&goaly=${lat}`,
-        roadview: `https://map.kakao.com/link/roadview/${lat},${lng}`
+        roadview: `https://map.kakao.com/link/roadview/${lat},${lng}`,
+        parking: `https://map.naver.com/p/search/${encParking}`
       };
     }
     if (addr) {
@@ -1093,7 +1134,8 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
         kakao: `https://map.kakao.com/link/search/${encAddr}`,
         naver: `https://map.naver.com/p/search/${encAddr}`,
         tmap: `tmap://search?name=${encAddr}`,
-        roadview: `https://map.kakao.com/link/search/${encAddr}`
+        roadview: `https://map.kakao.com/link/search/${encAddr}`,
+        parking: `https://map.naver.com/p/search/${encParking}`
       };
     }
     return null;
@@ -1799,14 +1841,17 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                           {nonStopLines && <div>{nonStopLines}</div>}
                           {stops.length > 0 && (() => {
                             const enrichedStops = stops.map((st) => {
-                              const normSt = st.name.replace(/\s+/g, '').toLowerCase();
+                              const matchedComp = findCompanyForStore(st.name, st.companyId, st.bizNo);
+                              const normSt = (matchedComp?.name || st.name).replace(/\s+/g, '').toLowerCase();
                               const matchedRecs = selectedRecords.filter((rec) => {
+                                if (matchedComp?.id && rec.company_id) {
+                                  return rec.company_id === matchedComp.id;
+                                }
                                 const rn = (rec.companies?.name || '').replace(/\s+/g, '').toLowerCase();
                                 const sum = (rec.summary || '').replace(/\s+/g, '').toLowerCase();
                                 return (rn && (rn === normSt || rn.includes(normSt) || normSt.includes(rn))) || (normSt.length >= 2 && sum.includes(normSt));
                               });
                               const isDone = matchedRecs.length > 0;
-                              const matchedComp = findCompanyForStore(st.name);
                               const primaryPhone = fmtPhoneDisplay(matchedComp?.mobile || matchedComp?.tel || '');
                               const secondaryPhone = fmtPhoneDisplay(matchedComp?.mobile && matchedComp?.tel && matchedComp.mobile !== matchedComp.tel ? matchedComp.tel : '');
                               return { st, matchedRecs, isDone, matchedComp, primaryPhone, secondaryPhone };
@@ -2130,6 +2175,17 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                                               style={{ fontSize: 10.5, fontWeight: 700, padding: '3px 8px', borderRadius: 6, background: '#f1f5f9', color: '#334155', border: '1px solid #cbd5e1', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3 }}
                                             >
                                               👁️ 로드뷰
+                                            </a>
+                                          )}
+                                          {nav.parking && (
+                                            <a
+                                              href={nav.parking}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              title="매장 주소 주변 건물·공영 주차장 검색"
+                                              style={{ fontSize: 10.5, fontWeight: 700, padding: '3px 8px', borderRadius: 6, background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, whiteSpace: 'nowrap' }}
+                                            >
+                                              🅿️ 주변주차
                                             </a>
                                           )}
                                         </div>
