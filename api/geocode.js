@@ -91,8 +91,25 @@ export default async function handler(req, res) {
     };
   }
 
+  const normKrAddr = (raw) => String(raw || '')
+    .replace(/^서울시\s+/, '서울특별시 ')
+    .replace(/^서울\s+/, '서울특별시 ')
+    .replace(/^인천시\s+/, '인천광역시 ')
+    .replace(/^인천\s+/, '인천광역시 ')
+    .replace(/^경기\s+/, '경기도 ')
+    .replace(/^부산시\s+/, '부산광역시 ')
+    .replace(/^대구시\s+/, '대구광역시 ')
+    .replace(/^대전시\s+/, '대전광역시 ')
+    .replace(/^광주시\s+/, '광주광역시 ')
+    .replace(/^울산시\s+/, '울산광역시 ')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const qNorm = normKrAddr(q);
+
   try {
-    let hit = await queryNominatim(q);
+    let hit = await queryNominatim(qNorm || q);
     if (hit) {
       return res.status(200).json({ ...hit, source: 'nominatim', precision: 'building' });
     }
@@ -113,12 +130,33 @@ export default async function handler(req, res) {
       }
     }
 
-    // 동/읍/면/리 단위 폴백 (예: 인천광역시 서구 가좌동 482-4 -> 인천광역시 서구 가좌동)
-    const dongMatch = q.match(/^(.+?(?:동|읍|면|리|가))(?:\s|$)/);
-    if (dongMatch && dongMatch[1] !== q) {
+    // 동/읍/면/리 단위 폴백 (예: 서울특별시 강동구 길동 123 -> 서울특별시 강동구 길동)
+    const dongMatch = qNorm.match(/^(.+?(?:동|읍|면|리|가))(?:\s|$)/);
+    if (dongMatch && dongMatch[1] !== qNorm) {
       hit = await queryNominatim(dongMatch[1]);
       if (hit) {
         return res.status(200).json({ ...hit, source: 'nominatim_dong', precision: 'dong' });
+      }
+    }
+
+    // 구/군 + 동/로 키워드 폴백 (주소 괄호 안에 동 이름이 있던 경우 포함)
+    const guMatch = qNorm.match(/([가-힣]+(?:구|군|시))\s+([가-힣0-9]+(?:동|읍|면|로|길))/);
+    if (guMatch) {
+      hit = await queryNominatim(`${guMatch[1]} ${guMatch[2]}`);
+      if (hit) {
+        return res.status(200).json({ ...hit, source: 'nominatim_gu_dong', precision: 'dong' });
+      }
+    }
+
+    // 상호명에서 동/역 힌트 추출 폴백 (예: 오공김밥 길동점 -> 길동)
+    if (name) {
+      const hintMatch = name.match(/([가-힣]{2,5}(?:동|역|읍|면))(?:점)?/);
+      if (hintMatch) {
+        const guOnly = (qNorm.match(/([가-힣]+(?:구|군|시))/) || [])[1] || '';
+        hit = await queryNominatim(`${guOnly} ${hintMatch[1]}`.trim());
+        if (hit) {
+          return res.status(200).json({ ...hit, source: 'nominatim_name_hint', precision: 'dong' });
+        }
       }
     }
   } catch (err) {

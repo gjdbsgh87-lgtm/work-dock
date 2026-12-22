@@ -1345,6 +1345,7 @@
     };
 
     let allMerchants = [];
+    let unlocatedMerchants = [];
     let allEquipments = [];
     try { allEquipments = JSON.parse(localStorage.getItem('sidenote_map_equipments_v1') || '[]'); } catch (e) {}
 
@@ -1905,11 +1906,18 @@
               }
             }
           }
-          const normalized = supaList.map((item, i) => normalizeMerchant(item, i)).filter(Boolean);
+          const normalized = [];
+          const unlocated = [];
+          supaList.forEach((item, i) => {
+            const norm = normalizeMerchant(item, i);
+            if (norm) normalized.push(norm);
+            else if (item && item.name) unlocated.push(item);
+          });
+          unlocatedMerchants = unlocated;
           if (normalized.length > 0) {
             allMerchants = normalized;
             await saveMerchantsToDB(allMerchants);
-            showToast(`SideNote DB 최신 동기화 완료 (${allMerchants.length}곳)`);
+            showToast(`SideNote DB 최신 동기화 완료 (${allMerchants.length}곳${unlocated.length ? ` · 좌표미등록 ${unlocated.length}곳 검색가능` : ''})`);
           }
           // 좌표 복원된 업체를 백그라운드로 Supabase에도 저장
           if (backfillToDb.length > 0) {
@@ -2807,18 +2815,19 @@
         searchResultsEl.innerHTML = '';
         return;
       }
-      const matches = allMerchants.filter(m =>
-        m.name.toLowerCase().includes(q) ||
+      const matchFn = (m) =>
+        (m.name && m.name.toLowerCase().includes(q)) ||
         (m.ceo && m.ceo.toLowerCase().includes(q)) ||
         (m.address && m.address.toLowerCase().includes(q)) ||
         (m.bizNo && m.bizNo.toLowerCase().includes(q)) ||
-        (m.phone && m.phone.toLowerCase().includes(q))
-      ).slice(0, 30);
+        (m.phone && m.phone.toLowerCase().includes(q));
+      const matches = allMerchants.filter(matchFn).slice(0, 25);
+      const unlocMatches = unlocatedMerchants.filter(matchFn).slice(0, 15);
 
-      if (matches.length === 0) {
+      if (matches.length === 0 && unlocMatches.length === 0) {
         searchResultsEl.innerHTML = '<div class="search-item"><span class="small-muted">검색 결과가 없습니다.</span></div>';
       } else {
-        searchResultsEl.innerHTML = matches.map(m => {
+        const locatedHtml = matches.map(m => {
           const isSel = selectedIds.has(m.id);
           return `
             <div class="search-item">
@@ -2832,9 +2841,78 @@
             </div>
           `;
         }).join('');
+        const unlocHtml = unlocMatches.map(m => `
+          <div class="search-item" style="background:rgba(245,158,11,0.08);">
+            <div class="item-info">
+              <div class="item-name">${escapeHtml(m.name)} <span style="font-size:10px; color:#f59e0b; font-weight:700;">(좌표미등록)</span></div>
+              <div class="item-addr">${escapeHtml(m.address || '주소 없음')}</div>
+            </div>
+            <button onclick="window.locateAndAddMerchant('${encodeURIComponent(String(m.dbId || m.id))}')" style="font-size:11px; padding:3px 7px; background:#d97706; border-color:#d97706; color:#fff; white-space:nowrap;">
+              📍 핀생성
+            </button>
+          </div>
+        `).join('');
+        searchResultsEl.innerHTML = locatedHtml + unlocHtml;
       }
       searchResultsEl.classList.add('open');
     });
+
+    window.locateAndAddMerchant = async function(encodedKey) {
+      const key = decodeURIComponent(encodedKey);
+      const idx = unlocatedMerchants.findIndex(m => String(m.dbId || m.id) === key);
+      if (idx < 0) return;
+      const raw = unlocatedMerchants[idx];
+      showToast(`📍 '${raw.name}' 주소로 좌표 찾는 중...`);
+      const geo = await geocodeAddress(cleanAddrForGeocode(raw.address || ''), raw.name || '').catch(() => null);
+      if (geo && Number.isFinite(Number(geo.lat)) && Number.isFinite(Number(geo.lng))) {
+        raw.lat = Number(geo.lat);
+        raw.lng = Number(geo.lng);
+        raw.isPrecise = geo.precision === 'building' || String(geo.source || '').startsWith('kakao');
+        const norm = normalizeMerchant(raw, allMerchants.length);
+        if (norm) {
+          unlocatedMerchants.splice(idx, 1);
+          allMerchants.push(norm);
+          selectedIds.add(norm.id);
+          await saveMerchantsToDB(allMerchants).catch(() => {});
+          if (norm.dbId) {
+            supabaseAuthedFetch(`/rest/v1/companies?id=eq.${encodeURIComponent(norm.dbId)}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json', 'Prefer': 'return=minimal' },
+              body: JSON.stringify({ lat: norm.lat, lng: norm.lng, is_precise: norm.isPrecise })
+            }).catch(() => {});
+          }
+          updateCountBadges();
+          rebuildRegionDropdowns();
+          persistSelected();
+          renderSelectedList();
+          renderMapMarkers(false);
+          searchResultsEl.classList.remove('open');
+          window.focusMerchant(encodeURIComponent(norm.id));
+          showToast(`✅ '${norm.name}' 지도 핀 생성 및 방문 리스트 추가 완료!`);
+          return;
+        }
+      }
+      // 자동 지오코딩 실패 시 현재 지도 중앙에 임시 핀 생성 후 바로 핀이동 모드 진입
+      const center = map.getCenter();
+      raw.lat = center.lat;
+      raw.lng = center.lng;
+      raw.isPrecise = false;
+      const norm = normalizeMerchant(raw, allMerchants.length);
+      if (norm) {
+        unlocatedMerchants.splice(idx, 1);
+        allMerchants.push(norm);
+        selectedIds.add(norm.id);
+        await saveMerchantsToDB(allMerchants).catch(() => {});
+        updateCountBadges();
+        rebuildRegionDropdowns();
+        persistSelected();
+        renderSelectedList();
+        renderMapMarkers(false);
+        searchResultsEl.classList.remove('open');
+        window.startPickMerchantPin(encodeURIComponent(norm.id));
+        showToast(`⚠️ 주소 자동변환 실패 — 지도에서 '${norm.name}' 위치를 직접 클릭해 핀을 찍어주세요!`);
+      }
+    };
 
     // =========================================================================
     // 10. Origin Setup (Default: 경기도 김포시 태장로 755)
