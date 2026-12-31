@@ -212,16 +212,31 @@ export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDay
       setTimeout(() => setUploadMsg(''), 5500);
       return;
     }
+    const hasFullKoreanAddr = (s?: string) => {
+      const a = (s || '').trim();
+      return a.length >= 10 && /^(서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|충청|전북|전남|전라|경북|경남|경상|제주)/.test(a);
+    };
     const incomplete = companies.filter(
-      (c) => !(c.address || '').trim() || !(c.owner_name || '').trim() || (!(c.tel || '').trim() && !(c.mobile || '').trim())
+      (c) => !hasFullKoreanAddr(c.address) || !(c.owner_name || '').trim() || (!(c.tel || '').trim() && !(c.mobile || '').trim()) || !(c.van || '').trim()
     );
+    const bizToName: Record<string, string> = {};
+    const idToName: Record<string, string> = {};
+    for (const c of companies) {
+      const b = (c.biz_no || '').replace(/[^0-9]/g, '');
+      const v = (c.vzon_id || '').trim();
+      const nm = (c.name || '').trim();
+      if (b && nm && !bizToName[b]) bizToName[b] = nm;
+      if (v && nm && !idToName[v]) idToName[v] = nm;
+    }
     const existingKeys = {
       bizNos: companies.map((c) => (c.biz_no || '').replace(/[^0-9]/g, '')).filter(Boolean),
       vzonIds: companies.map((c) => (c.vzon_id || '').trim()).filter(Boolean),
       names: companies.map((c) => (c.name || '').trim().toLowerCase()).filter(Boolean),
       incompleteBizNos: incomplete.map((c) => (c.biz_no || '').replace(/[^0-9]/g, '')).filter(Boolean),
       incompleteVzonIds: incomplete.map((c) => (c.vzon_id || '').trim()).filter(Boolean),
-      incompleteNames: incomplete.map((c) => (c.name || '').trim().toLowerCase()).filter(Boolean)
+      incompleteNames: incomplete.map((c) => (c.name || '').trim().toLowerCase()).filter(Boolean),
+      bizToName,
+      idToName
     };
     await api.openVzonSync({ existingKeys });
   };
@@ -386,16 +401,25 @@ export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDay
               patch.support_history = Array.isArray(m.supportHistory) ? m.supportHistory : [];
             }
             if (!t.vzon_id && v) patch.vzon_id = v;
-            if (!t.owner_name && m.ownerName) patch.owner_name = String(m.ownerName).trim();
-            if (m.address && (!t.address || String(m.address).trim().length > String(t.address).trim().length + 3)) {
-              patch.address = String(m.address).trim();
+            // V-ZON 상호명 변경 반영 ((N)(T) 접두어 추가 등)
+            if (rawName && rawName !== String(t.name || '').trim()) {
+              patch.name = rawName;
             }
-            if (!t.tel && m.tel) patch.tel = String(m.tel).trim();
-            if (!t.mobile && m.mobile) patch.mobile = String(m.mobile).trim();
-            if (!t.van && m.van) patch.van = String(m.van).trim();
-            if (!t.biz_category && m.bizCategory) patch.biz_category = String(m.bizCategory).trim();
-            if (!t.biz_item && m.bizItem) patch.biz_item = String(m.bizItem).trim();
-            if (!t.open_date && m.openDate) patch.open_date = String(m.openDate).trim();
+            if (m.ownerName && (!t.owner_name || !String(t.owner_name).trim())) {
+              patch.owner_name = String(m.ownerName).trim();
+            }
+            const nextAddr = String(m.address || '').trim();
+            const curAddr = String(t.address || '').trim();
+            const curIsFull = curAddr.length >= 10 && /^(서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|충청|전북|전남|전라|경북|경남|경상|제주)/.test(curAddr);
+            if (nextAddr && (!curIsFull || nextAddr.length > curAddr.length + 3)) {
+              patch.address = nextAddr;
+            }
+            if (m.tel && !String(t.tel || '').trim()) patch.tel = String(m.tel).trim();
+            if (m.mobile && !String(t.mobile || '').trim()) patch.mobile = String(m.mobile).trim();
+            if (m.van && !String(t.van || '').trim()) patch.van = String(m.van).trim();
+            if (m.bizCategory && !String(t.biz_category || '').trim()) patch.biz_category = String(m.bizCategory).trim();
+            if (m.bizItem && !String(t.biz_item || '').trim()) patch.biz_item = String(m.bizItem).trim();
+            if (m.openDate && !String(t.open_date || '').trim()) patch.open_date = String(m.openDate).trim();
             if (Object.keys(patch).length > 0) updates.set(t.id, patch);
           }
         } else if (rawName) {
