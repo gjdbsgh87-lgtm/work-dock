@@ -24,6 +24,19 @@ jobs:
       - name: Install dependencies
         run: npm install
 
+      - name: Clean stale draft release for this tag (if any)
+        if: startsWith(github.ref, 'refs/tags/v')
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $existing = gh release view $tag --repo "${{ github.repository }}" --json isDraft 2>$null | ConvertFrom-Json
+          if ($existing -and $existing.isDraft) {
+            gh release delete $tag --repo "${{ github.repository }}" --yes
+          }
+
       - name: Build web assets & publish Windows installer
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -31,8 +44,9 @@ jobs:
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: npm run dist:win
 
-      - name: Publish GitHub Release
+      - name: Ensure GitHub Release is published & latest
         if: startsWith(github.ref, 'refs/tags/v')
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
