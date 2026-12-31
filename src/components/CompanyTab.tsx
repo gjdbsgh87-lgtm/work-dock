@@ -212,10 +212,16 @@ export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDay
       setTimeout(() => setUploadMsg(''), 5500);
       return;
     }
+    const incomplete = companies.filter(
+      (c) => !(c.address || '').trim() || !(c.owner_name || '').trim() || (!(c.tel || '').trim() && !(c.mobile || '').trim())
+    );
     const existingKeys = {
       bizNos: companies.map((c) => (c.biz_no || '').replace(/[^0-9]/g, '')).filter(Boolean),
       vzonIds: companies.map((c) => (c.vzon_id || '').trim()).filter(Boolean),
-      names: companies.map((c) => (c.name || '').trim().toLowerCase()).filter(Boolean)
+      names: companies.map((c) => (c.name || '').trim().toLowerCase()).filter(Boolean),
+      incompleteBizNos: incomplete.map((c) => (c.biz_no || '').replace(/[^0-9]/g, '')).filter(Boolean),
+      incompleteVzonIds: incomplete.map((c) => (c.vzon_id || '').trim()).filter(Boolean),
+      incompleteNames: incomplete.map((c) => (c.name || '').trim().toLowerCase()).filter(Boolean)
     };
     await api.openVzonSync({ existingKeys });
   };
@@ -381,10 +387,15 @@ export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDay
             }
             if (!t.vzon_id && v) patch.vzon_id = v;
             if (!t.owner_name && m.ownerName) patch.owner_name = String(m.ownerName).trim();
-            if (!t.address && m.address) patch.address = String(m.address).trim();
+            if (m.address && (!t.address || String(m.address).trim().length > String(t.address).trim().length + 3)) {
+              patch.address = String(m.address).trim();
+            }
             if (!t.tel && m.tel) patch.tel = String(m.tel).trim();
             if (!t.mobile && m.mobile) patch.mobile = String(m.mobile).trim();
             if (!t.van && m.van) patch.van = String(m.van).trim();
+            if (!t.biz_category && m.bizCategory) patch.biz_category = String(m.bizCategory).trim();
+            if (!t.biz_item && m.bizItem) patch.biz_item = String(m.bizItem).trim();
+            if (!t.open_date && m.openDate) patch.open_date = String(m.openDate).trim();
             if (Object.keys(patch).length > 0) updates.set(t.id, patch);
           }
         } else if (rawName) {
@@ -423,6 +434,27 @@ export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDay
           geoTargets[gi].lat = geo.lat;
           geoTargets[gi].lng = geo.lng;
           geoTargets[gi].is_precise = geo.is_precise;
+        }
+      }
+      const companyById = new Map(companies.map((c) => [c.id, c]));
+      const updateGeoTargets = list
+        .filter(([id, data]) => {
+          const orig = companyById.get(id);
+          const addr = String(data.address || orig?.address || '').trim();
+          return Boolean(addr) && (orig?.lat == null || Boolean(data.address));
+        })
+        .slice(0, 40);
+      for (let ui = 0; ui < updateGeoTargets.length; ui++) {
+        const [id, data] = updateGeoTargets[ui];
+        const orig = companyById.get(id);
+        const addr = String(data.address || orig?.address || '').trim();
+        const nm = String(orig?.name || '').trim();
+        setUploadMsg(`📍 보완 업체 지도 좌표 변환 중... (${ui + 1}/${updateGeoTargets.length})`);
+        const geo = await geocodeAddressForCompany(addr, nm);
+        if (geo) {
+          data.lat = geo.lat;
+          data.lng = geo.lng;
+          data.is_precise = geo.is_precise;
         }
       }
       const BATCH = 25;

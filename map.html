@@ -657,14 +657,90 @@
     }
     .order-dot.office { background: var(--office); }
     .order-dot.selected-only { background: var(--accent); color: #111827; }
+    .parking-pin-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      background: #0d9488;
+      color: #ffffff;
+      border: 2px solid #ffffff;
+      border-radius: 999px;
+      padding: 2px 6px;
+      font-size: 10.5px;
+      font-weight: 800;
+      line-height: 1.1;
+      white-space: nowrap;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.45);
+      transform: translate(-50%, -50%);
+    }
+    .parking-pin-badge .p-letter {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #ffffff;
+      color: #0f766e;
+      font-size: 10px;
+      font-weight: 900;
+    }
 
     .popup-box {
       min-width: 220px;
       max-width: 280px;
+      max-height: 62vh;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior: contain;
+      padding-right: 2px;
       font-size: 12px;
       line-height: 1.5;
       color: #0f172a;
       word-break: keep-all;
+    }
+    .popup-details {
+      margin-top: 7px;
+      border: 1px solid #cbd5e1;
+      border-radius: 7px;
+      background: #f8fafc;
+      overflow: hidden;
+    }
+    .popup-details > summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 6px 8px;
+      font-size: 11px;
+      font-weight: 700;
+      color: #1e293b;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      user-select: none;
+      -webkit-user-select: none;
+      background: #f1f5f9;
+    }
+    .popup-details > summary::-webkit-details-marker {
+      display: none;
+    }
+    .popup-details > summary .popup-details-chevron {
+      font-size: 10px;
+      color: #2563eb;
+      flex-shrink: 0;
+      transition: transform 0.15s ease;
+    }
+    .popup-details[open] > summary {
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .popup-details[open] > summary .popup-details-chevron {
+      transform: rotate(180deg);
+    }
+    .popup-details-body {
+      padding: 6px 8px;
+      font-size: 11.5px;
+      line-height: 1.45;
+      background: #ffffff;
     }
     .popup-title { font-size: 14px; font-weight: 700; margin-bottom: 4px; }
     .popup-company-link { color: #0f172a; text-decoration: none; border-bottom: 1.5px dashed #3b82f6; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; }
@@ -1009,8 +1085,9 @@
         font-size: 14px; /* iOS Safari 자동 확대 방지 */
       }
       .popup-box {
-        min-width: 210px;
-        max-width: 240px;
+        min-width: 215px;
+        max-width: 260px;
+        max-height: 58vh;
       }
     }
   </style>
@@ -1480,6 +1557,27 @@
     // 2. Map Initialization
     // =========================================================================
     const map = L.map('map', { zoomControl: true }).setView([37.6448, 126.6716], 11);
+
+    // 모바일·PC에서 팝업 내부 스크롤이 지도 드래그/줌에 먹히지 않도록 처리
+    map.on('popupopen', (ev) => {
+      try {
+        const popupEl = ev.popup && ev.popup.getElement ? ev.popup.getElement() : null;
+        if (!popupEl) return;
+        const box = popupEl.querySelector('.popup-box');
+        if (!box) return;
+        L.DomEvent.disableScrollPropagation(box);
+        box.addEventListener('touchstart', (e) => { e.stopPropagation(); }, { passive: true });
+        box.addEventListener('touchmove', (e) => { e.stopPropagation(); }, { passive: true });
+        const det = box.querySelector('details.popup-details');
+        if (det) {
+          det.addEventListener('toggle', () => {
+            if (ev.popup && typeof ev.popup.update === 'function') {
+              setTimeout(() => ev.popup.update(), 30);
+            }
+          });
+        }
+      } catch (e) {}
+    });
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
       attribution: '&copy; OpenStreetMap contributors'
@@ -1494,6 +1592,99 @@
     const selectedLayer = L.layerGroup().addTo(map);
     const originLayer = L.layerGroup().addTo(map);
     const routeLayer = L.layerGroup().addTo(map);
+    const selectedParkingLayer = L.layerGroup().addTo(map);
+    const activeParkingLayer = L.layerGroup().addTo(map);
+    const parkingCache = new Map();
+    let activeParkingReqSeq = 0;
+
+    async function fetchNearbyPublicParking(lat, lng, radius = 200) {
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return [];
+      const key = `${lat.toFixed(4)},${lng.toFixed(4)}:${radius}`;
+      if (parkingCache.has(key)) return parkingCache.get(key);
+      try {
+        const headers = {};
+        const k = getLocalKakaoKey();
+        if (k) headers['x-kakao-key'] = k;
+        const res = await fetch(`/api/parking?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}&radius=${radius}`, { headers });
+        if (!res.ok) return [];
+        const data = await res.json();
+        const items = Array.isArray(data && data.items) ? data.items : [];
+        parkingCache.set(key, items);
+        return items;
+      } catch (e) {
+        return [];
+      }
+    }
+
+    function createParkingMarker(p) {
+      const distLabel = Number.isFinite(p.distance) ? `${p.distance}m` : '';
+      const icon = L.divIcon({
+        className: '',
+        html: `<div class="parking-pin-badge" title="${escapeHtml(p.name)}"><span class="p-letter">P</span>${distLabel ? `<span>${distLabel}</span>` : ''}</div>`,
+        iconSize: [0, 0],
+        iconAnchor: [0, 0]
+      });
+      const marker = L.marker([p.lat, p.lng], { icon, zIndexOffset: 540 });
+      const encName = encodeURIComponent(p.name || '공영주차장');
+      const kakaoUrl = `https://map.kakao.com/link/to/${encName},${p.lat},${p.lng}`;
+      const naverUrl = `https://map.naver.com/p/directions/-/${p.lng},${p.lat},${encName}/-/car`;
+      const tmapUrl = `tmap://route?goalname=${encName}&goalx=${p.lng}&goaly=${p.lat}`;
+      const popupHtml = `
+        <div class="popup-box" style="min-width:190px; max-width:240px;">
+          <div class="popup-title" style="color:#0f766e; margin-bottom:2px;">🅿️ ${escapeHtml(p.name)}</div>
+          <div style="font-size:11px; color:#0d9488; font-weight:700; margin-bottom:4px;">핀에서 약 ${distLabel || '200m 이내'}</div>
+          ${p.address ? `<div style="font-size:11.5px; margin-bottom:4px;"><b>주소:</b> ${escapeHtml(p.address)}</div>` : ''}
+          ${p.phone ? `<div style="font-size:11.5px; margin-bottom:4px;"><b>전화:</b> <a href="tel:${escapeHtml(p.phone)}">${escapeHtml(p.phone)}</a></div>` : ''}
+          <div class="popup-nav-group" style="margin-top:6px;">
+            <a class="nav-link-btn nav-kakao" href="${kakaoUrl}" target="_blank" rel="noopener">카카오 길찾기</a>
+            <a class="nav-link-btn nav-naver" href="${naverUrl}" target="_blank" rel="noopener">네이버 길찾기</a>
+            <a class="nav-link-btn nav-tmap" href="${tmapUrl}">티맵</a>
+          </div>
+        </div>
+      `;
+      marker.bindPopup(popupHtml, { autoPanPaddingTopLeft: [12, 72], autoPanPaddingBottomRight: [12, 18] });
+      return marker;
+    }
+
+    async function showActiveParkingForMerchant(m) {
+      if (!m || !Number.isFinite(m.lat) || !Number.isFinite(m.lng)) return;
+      const reqId = ++activeParkingReqSeq;
+      activeParkingLayer.clearLayers();
+      // 200m 반경 가이드 원
+      L.circle([m.lat, m.lng], {
+        radius: 200,
+        color: '#0d9488',
+        weight: 1.5,
+        dashArray: '4 4',
+        fillColor: '#14b8a6',
+        fillOpacity: 0.06,
+        interactive: false
+      }).addTo(activeParkingLayer);
+
+      const items = await fetchNearbyPublicParking(m.lat, m.lng, 200);
+      if (reqId !== activeParkingReqSeq) return;
+      items.forEach((p) => {
+        createParkingMarker(p).addTo(activeParkingLayer);
+      });
+    }
+
+    async function refreshSelectedParkingPins(selectedMerchants) {
+      selectedParkingLayer.clearLayers();
+      if (!Array.isArray(selectedMerchants) || selectedMerchants.length === 0 || selectedMerchants.length > 15) {
+        return;
+      }
+      const seen = new Set();
+      await Promise.all(selectedMerchants.map(async (m) => {
+        if (!Number.isFinite(m.lat) || !Number.isFinite(m.lng)) return;
+        const items = await fetchNearbyPublicParking(m.lat, m.lng, 200);
+        items.forEach((p) => {
+          const dedupKey = p.id || `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`;
+          if (seen.has(dedupKey)) return;
+          seen.add(dedupKey);
+          createParkingMarker(p).addTo(selectedParkingLayer);
+        });
+      }));
+    }
 
     // =========================================================================
     // 3. Toast & Escape Helpers
@@ -2205,6 +2396,38 @@
           }).join('')}</div>`
         : '';
 
+      const extraMetaHtml = [
+        bizStatusStr ? `<div><b>구분/상태:</b> ${escapeHtml(bizStatusStr)}</div>` : '',
+        bizCatStr ? `<div><b>업태/종목:</b> ${escapeHtml(bizCatStr)}</div>` : '',
+        (m.corpName && m.corpName !== m.name) ? `<div><b>법인명:</b> ${escapeHtml(m.corpName)}</div>` : '',
+        (m.taxType && !m.taxType.includes('국세청에 등록되지')) ? `<div><b>과세유형:</b> ${escapeHtml(m.taxType)}</div>` : '',
+        m.openDate
+          ? `<div><b>개업일:</b> ${escapeHtml(m.openDate)}${m.closeDate ? ` · <span style="color:#dc2626;">폐업: ${escapeHtml(m.closeDate)}</span>` : ''}</div>`
+          : (m.closeDate ? `<div style="color:#dc2626;"><b>폐업일:</b> ${escapeHtml(m.closeDate)}</div>` : ''),
+        m.memo ? `<div><b>업체메모:</b> ${escapeHtml(m.memo)}</div>` : ''
+      ].filter(Boolean).join('');
+
+      const eqCnt = (m.installedEquipments || []).length;
+      const histCnt = (m.supportHistory || []).length;
+      const hasDetails = Boolean(extraMetaHtml || installedListHtml || companyEquipHtml || supportHtml);
+      const summaryParts = ['상세'];
+      if (eqCnt > 0) summaryParts.push(`장비(${eqCnt})`);
+      if (histCnt > 0) summaryParts.push(`이력(${histCnt})`);
+      const detailsHtml = hasDetails
+        ? `<details class="popup-details">
+            <summary>
+              <span>📂 ${summaryParts.join(' · ')}</span>
+              <span class="popup-details-chevron">▼</span>
+            </summary>
+            <div class="popup-details-body">
+              ${extraMetaHtml}
+              ${installedListHtml}
+              ${companyEquipHtml ? `<div style="margin-top:4px;"><span style="font-size:10px; color:#4b5563; font-weight:700;">📷 장비 사진 보기:</span>${companyEquipHtml}</div>` : ''}
+              ${supportHtml}
+            </div>
+          </details>`
+        : '';
+
       return `
         <div class="popup-box">
           <div class="popup-title">${wtBadge}<a href="javascript:void(0)" class="popup-company-link" onclick="window.openCompanyInSideNote('${encodeURIComponent(m.id)}'); return false;" title="사이드노트 업체정보로 이동">${escapeHtml(m.name)}<span style="font-size:11px; color:#2563eb; font-weight:800;">↗</span></a></div>
@@ -2214,15 +2437,6 @@
           <div><b>대표자:</b> ${m.ceo ? escapeHtml(m.ceo) : '<span style="color:#94a3b8;">미등록</span>'}</div>
           ${m.phone ? `<div><b>연락처:</b> <a href="tel:${escapeHtml(m.phone)}">${escapeHtml(m.phone)}</a></div>` : ''}
           ${m.bizNo ? `<div><b>사업자번호:</b> ${escapeHtml(m.bizNo)}</div>` : ''}
-          ${bizStatusStr ? `<div><b>구분/상태:</b> ${escapeHtml(bizStatusStr)}</div>` : ''}
-          ${bizCatStr ? `<div><b>업태/종목:</b> ${escapeHtml(bizCatStr)}</div>` : ''}
-          ${m.corpName && m.corpName !== m.name ? `<div><b>법인명:</b> ${escapeHtml(m.corpName)}</div>` : ''}
-          ${m.taxType && !m.taxType.includes('국세청에 등록되지') ? `<div><b>과세유형:</b> ${escapeHtml(m.taxType)}</div>` : ''}
-          ${m.openDate ? `<div><b>개업일:</b> ${escapeHtml(m.openDate)}${m.closeDate ? ` · <span style="color:#dc2626;">폐업: ${escapeHtml(m.closeDate)}</span>` : ''}</div>` : (m.closeDate ? `<div style="color:#dc2626;"><b>폐업일:</b> ${escapeHtml(m.closeDate)}</div>` : '')}
-          ${m.memo ? `<div><b>업체메모:</b> ${escapeHtml(m.memo)}</div>` : ''}
-          ${installedListHtml}
-          ${companyEquipHtml ? `<div style="margin-top:4px;"><span style="font-size:10px; color:#4b5563; font-weight:700;">📷 장비 사진 보기:</span>${companyEquipHtml}</div>` : ''}
-          ${supportHtml}
           ${taskNoteHtml}
           ${isSel ? (() => {
             const totalSel = allMerchants.filter(x => selectedIds.has(x.id)).length;
@@ -2250,10 +2464,10 @@
             <a class="nav-link-btn nav-naver" href="${nav.naver}" target="_blank" rel="noopener">네이버 길찾기</a>
             <a class="nav-link-btn nav-tmap" href="${nav.tmap}">티맵</a>
             <a class="nav-link-btn nav-roadview" href="${nav.roadview}" target="_blank" rel="noopener">👁️ 로드뷰</a>
-            <a class="nav-link-btn" style="background:#0f766e; color:#fff; border:none;" href="${nav.parking}" target="_blank" rel="noopener" title="매장 주소 주변 건물·공영 주차장 검색">🅿️ 주변주차</a>
             <button type="button" class="nav-link-btn nav-sms" onclick="window.openSmsModal('${encodeURIComponent(m.id)}')">💬 문자</button>
             <button type="button" class="nav-link-btn" style="background:#047857; color:#fff; border:none;" onclick="window.startPickMerchantPin('${encodeURIComponent(m.id)}')">📌 핀이동</button>
           </div>
+          ${detailsHtml}
         </div>
       `;
     }
@@ -2371,7 +2585,8 @@
         coords.push([m.lat, m.lng]);
         if (selectedIds.has(m.id)) return;
         const marker = L.marker([m.lat, m.lng]);
-        marker.bindPopup(() => buildPopupHtml(m));
+        marker.bindPopup(() => buildPopupHtml(m), { autoPanPaddingTopLeft: [12, 72], autoPanPaddingBottomRight: [12, 18] });
+        marker.on('click', () => showActiveParkingForMerchant(m));
         targetLayer.addLayer(marker);
       });
 
@@ -2409,9 +2624,11 @@
         });
 
         const marker = L.marker([m.lat, m.lng], { icon, zIndexOffset: 600 });
-        marker.bindPopup(() => buildPopupHtml(m));
+        marker.bindPopup(() => buildPopupHtml(m), { autoPanPaddingTopLeft: [12, 72], autoPanPaddingBottomRight: [12, 18] });
+        marker.on('click', () => showActiveParkingForMerchant(m));
         selectedLayer.addLayer(marker);
       });
+      refreshSelectedParkingPins(selectedMerchants);
     }
 
     function fitBoundsToPoints(points) {
@@ -3635,6 +3852,42 @@
     }
 
     async function fetchRoadGeometry(points) {
+      // 1순위: 카카오모빌리티 실시간 교통 반영 길찾기 API
+      if (points.length >= 2 && points.length <= 32) {
+        const kCtrl = new AbortController();
+        const kTimer = setTimeout(() => kCtrl.abort(), 9000);
+        try {
+          const headers = { 'Content-Type': 'application/json' };
+          const kKey = getLocalKakaoKey();
+          if (kKey) headers['x-kakao-key'] = kKey;
+          const kRes = await fetch('/api/route', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              points: points.map((p) => ({ lat: p.lat, lng: p.lng, name: p.name || p.address || '' }))
+            }),
+            signal: kCtrl.signal
+          });
+          clearTimeout(kTimer);
+          if (kRes.ok) {
+            const kData = await kRes.json();
+            if (kData && kData.ok && Array.isArray(kData.legs) && kData.legs.length === points.length - 1) {
+              return {
+                latlngs: Array.isArray(kData.latlngs) && kData.latlngs.length >= 2 ? kData.latlngs : points.map(p => [p.lat, p.lng]),
+                distanceKm: Number(kData.distanceKm) || 0,
+                durationMin: Math.max(1, Math.round(Number(kData.durationMin) || 1)),
+                legs: kData.legs,
+                usedFallback: false,
+                routeSource: 'kakao'
+              };
+            }
+          }
+        } catch (e) {
+          clearTimeout(kTimer);
+        }
+      }
+
+      // 2순위: OSRM 기본 도로 경로 (교통 미반영 폴백)
       const coordStr = points.map(p => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
       const url = `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=geojson&steps=true`;
       const controller = new AbortController();
@@ -3658,7 +3911,8 @@
           distanceKm: r.distance / 1000,
           durationMin: Math.max(1, Math.round(r.duration / 60)),
           legs,
-          usedFallback: false
+          usedFallback: false,
+          routeSource: 'osrm'
         };
       } catch (e) {
         clearTimeout(timer);
@@ -3670,7 +3924,8 @@
           distanceKm: dist,
           durationMin: dur,
           legs,
-          usedFallback: true
+          usedFallback: true,
+          routeSource: 'straight'
         };
       }
     }
@@ -3728,6 +3983,7 @@
         durationMin: geom.durationMin,
         legs: geom.legs,
         usedFallback: geom.usedFallback,
+        routeSource: geom.routeSource || (geom.usedFallback ? 'straight' : 'osrm'),
         latlngs: geom.latlngs
       };
 
@@ -3878,7 +4134,13 @@
         return;
       }
 
-      const fallbackNote = lastRouteState.usedFallback ? ' · 직선 대체' : '';
+      const fallbackNote = lastRouteState.usedFallback
+        ? ' · 직선 대체'
+        : (lastRouteState.routeSource === 'kakao'
+          ? ' <span style="display:inline-block; margin-left:4px; padding:1px 6px; border-radius:999px; font-size:10px; font-weight:800; background:rgba(34,197,94,0.2); color:#86efac; border:1px solid rgba(34,197,94,0.45);">🟢 카카오 실시간</span>'
+          : (lastRouteState.routeSource === 'osrm'
+            ? ' <span style="display:inline-block; margin-left:4px; padding:1px 6px; border-radius:999px; font-size:10px; font-weight:700; background:rgba(148,163,184,0.18); color:#cbd5e1; border:1px solid rgba(148,163,184,0.35);">⚪ 기본(교통 미반영)</span>'
+            : ''));
       const legs = lastRouteState.legs || [];
       const totalN = lastRouteState.ordered.length;
       const sched = computeRouteSchedule(lastRouteState, routeTimePrefs);
@@ -3936,7 +4198,6 @@
               <a class="step-nav-mini nav-naver" href="${getNavUrls(m).naver}" target="_blank" rel="noopener">네이버</a>
               <a class="step-nav-mini nav-tmap" href="${getNavUrls(m).tmap}">티맵</a>
               <a class="step-nav-mini nav-roadview" href="${getNavUrls(m).roadview}" target="_blank" rel="noopener">👁️ 로드뷰</a>
-              <a class="step-nav-mini" style="background:#0f766e; color:#fff; border:none;" href="${getNavUrls(m).parking}" target="_blank" rel="noopener" title="매장 주변 주차장 검색">🅿️ 주차장</a>
               <button type="button" class="step-nav-mini nav-sms" onclick="window.openSmsModal('${encId}')">💬 문자</button>
             </div>
           </li>

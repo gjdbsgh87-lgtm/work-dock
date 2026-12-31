@@ -2197,17 +2197,6 @@ export function CalendarTab({ initialDate }: { initialDate?: string }) {
                                               👁️ 로드뷰
                                             </a>
                                           )}
-                                          {nav.parking && (
-                                            <a
-                                              href={nav.parking}
-                                              target="_blank"
-                                              rel="noopener noreferrer"
-                                              title="매장 주소 주변 건물·공영 주차장 검색"
-                                              style={{ fontSize: 10.5, fontWeight: 700, padding: '3px 8px', borderRadius: 6, background: '#f0fdfa', color: '#0f766e', border: '1px solid #99f6e4', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, whiteSpace: 'nowrap' }}
-                                            >
-                                              🅿️ 주변주차
-                                            </a>
-                                          )}
                                         </div>
                                       );
                                     })()}
