@@ -13,8 +13,8 @@ export type UserPrefs = {
   backupRetentionDays: number;
 };
 
-export const WEB_VERSION = 'v1.0.0';
-export const EXE_TARGET_VERSION = 'v1.0.0';
+export const WEB_VERSION = 'v1.0.1';
+export const EXE_TARGET_VERSION = 'v7.2.8';
 export const SQL_VERSION = 'v1.0.0';
 export const APP_VERSION = WEB_VERSION;
 
