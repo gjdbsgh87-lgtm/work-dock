@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Bell, FileJson, FolderOpen, HardDrive, LogOut, Monitor, RefreshCw, X } from 'lucide-react';
-import { APP_VERSION, FontOption, TAB_META, THEME_PRESETS, TabId, UserPrefs } from '../lib/theme';
+import { EXE_TARGET_VERSION, FontOption, SQL_VERSION, TAB_META, THEME_PRESETS, TabId, UserPrefs, WEB_VERSION } from '../lib/theme';
 import { getSavedGeminiKey, getSavedKakaoKey, saveGeminiKey, saveGeminiKeyCloud, saveKakaoKey, saveKakaoKeyCloud } from '../lib/serialOcr';
 import { supabase } from '../lib/supabase';
 import { disableWebPush, enableWebPush, getCurrentPushSubscription, isPushSupported, sendTestWebPush } from '../lib/pushClient';
@@ -117,12 +117,13 @@ export function SettingsModal({
         <div style={{ position: 'sticky', top: -12, zIndex: 25, background: '#fff', margin: '-12px -12px 0 -12px', padding: '12px 12px 10px 12px', borderBottom: '1px solid #f1f5f9', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <strong style={{ fontSize: 14, display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
             SideNote 설정
-            <span style={{ fontSize: 10, color: '#6b7280', background: '#f3f4f6', padding: '1px 6px', borderRadius: 4, fontWeight: 600 }}>웹 {APP_VERSION}</span>
+            <span style={{ fontSize: 10, color: '#1d4ed8', background: '#eff6ff', border: '1px solid #dbeafe', padding: '1px 6px', borderRadius: 4, fontWeight: 700 }}>웹 {WEB_VERSION}</span>
             {isDesktop && (
-              <span style={{ fontSize: 10, color: exeVersion && exeVersion !== APP_VERSION ? '#b45309' : '#047857', background: exeVersion && exeVersion !== APP_VERSION ? '#fef3c7' : '#ecfdf5', padding: '1px 6px', borderRadius: 4, fontWeight: 700 }}>
-                EXE {exeVersion || '구버전'}
+              <span style={{ fontSize: 10, color: exeVersion && exeVersion !== EXE_TARGET_VERSION ? '#b45309' : '#047857', background: exeVersion && exeVersion !== EXE_TARGET_VERSION ? '#fef3c7' : '#ecfdf5', border: `1px solid ${exeVersion && exeVersion !== EXE_TARGET_VERSION ? '#fde68a' : '#a7f3d0'}`, padding: '1px 6px', borderRadius: 4, fontWeight: 700 }}>
+                EXE {exeVersion || '확인중'}
               </span>
             )}
+            <span style={{ fontSize: 10, color: '#4338ca', background: '#eef2ff', border: '1px solid #e0e7ff', padding: '1px 6px', borderRadius: 4, fontWeight: 700 }}>SQL {SQL_VERSION}</span>
           </strong>
           <button className="btn-ghost" onClick={onClose}><X size={16} /></button>
         </div>
@@ -191,10 +192,10 @@ export function SettingsModal({
             <input ref={backupFileRef} type="file" accept=".json" onChange={handleOpenBackupFile} style={{ display: 'none' }} />
             {isDesktop && (
               <>
-                <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, padding: '5px 8px', borderRadius: 7, background: '#fff', border: '1px solid #e5e7eb' }}>
-                  <span style={{ color: '#4b5563' }}>웹 <strong>{APP_VERSION}</strong> · PC앱 <strong>{exeVersion || '구버전'}</strong></span>
-                  <span style={{ fontSize: 10, fontWeight: 700, color: exeVersion === APP_VERSION ? '#047857' : '#b45309' }}>
-                    {exeVersion === APP_VERSION ? '버전 일치 ✓' : 'EXE 업데이트 필요'}
+                <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 11, padding: '6px 8px', borderRadius: 7, background: '#fff', border: '1px solid #e5e7eb' }}>
+                  <span style={{ color: '#374151' }}>웹 <strong>{WEB_VERSION}</strong> · EXE <strong>{exeVersion || '-'}</strong> · SQL <strong>{SQL_VERSION}</strong></span>
+                  <span style={{ fontSize: 10, fontWeight: 700, color: exeVersion === EXE_TARGET_VERSION ? '#047857' : '#b45309' }}>
+                    {exeVersion === EXE_TARGET_VERSION ? 'EXE 최신 ✓' : `EXE ${EXE_TARGET_VERSION} 권장`}
                   </span>
                 </div>
                 <button type="button" className="btn-ghost" onClick={() => window.electronAPI?.checkForUpdates?.()} style={{ width: '100%', border: '1px solid var(--accent-border)', background: 'var(--accent-soft)', color: 'var(--accent)', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, padding: '6px 8px', fontSize: 11, fontWeight: 700 }}>

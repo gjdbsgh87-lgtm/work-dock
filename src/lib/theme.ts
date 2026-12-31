@@ -13,7 +13,10 @@ export type UserPrefs = {
   backupRetentionDays: number;
 };
 
-export const APP_VERSION = 'v7.2.7';
+export const WEB_VERSION = 'v1.0.0';
+export const EXE_TARGET_VERSION = 'v1.0.0';
+export const SQL_VERSION = 'v1.0.0';
+export const APP_VERSION = WEB_VERSION;
 
 export const TAB_META: Record<TabId, { label: string }> = {
   calendar: { label: '달력' },
@@ -112,13 +115,55 @@ export function applyThemePrefs(prefs: UserPrefs) {
     const styleEl = document.createElement('style');
     styleEl.id = 'sidenote-typo-fix';
     styleEl.textContent = `
-      body, .panel, .card, button, label, span, small, th, td {
+      *, *::before, *::after {
+        box-sizing: border-box;
+      }
+      body {
+        -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
+        text-rendering: optimizeLegibility;
+        line-height: 1.5;
+      }
+      body, .panel, .card, button, label, span, small, th, td, div, p {
         word-break: keep-all;
         overflow-wrap: break-word;
       }
       .btn-primary, .btn-ghost, .mobile-header button, .mobile-nav button, .rail-btn {
         white-space: nowrap;
         flex-shrink: 0;
+        transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.08s ease;
+      }
+      .card {
+        border-radius: 12px !important;
+        border: 1px solid #e2e8f0;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+        transition: border-color 0.15s ease, box-shadow 0.15s ease;
+      }
+      .card:hover {
+        box-shadow: 0 3px 10px rgba(15, 23, 42, 0.07);
+      }
+      input:not([type="checkbox"]):not([type="radio"]), select, textarea {
+        border-radius: 8px;
+        transition: border-color 0.14s ease, box-shadow 0.14s ease;
+      }
+      input:not([type="checkbox"]):not([type="radio"]):focus, select:focus, textarea:focus {
+        outline: none;
+        border-color: var(--accent) !important;
+        box-shadow: 0 0 0 3px var(--accent-soft);
+      }
+      ::-webkit-scrollbar {
+        width: 6px;
+        height: 6px;
+      }
+      ::-webkit-scrollbar-track {
+        background: transparent;
+      }
+      ::-webkit-scrollbar-thumb {
+        background: rgba(148, 163, 184, 0.45);
+        border-radius: 999px;
+      }
+      ::-webkit-scrollbar-thumb:hover {
+        background: rgba(100, 116, 139, 0.65);
       }
     `;
     document.head.appendChild(styleEl);

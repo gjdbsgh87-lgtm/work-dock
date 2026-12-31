@@ -141,9 +141,25 @@ function cleanStatus(raw: string): string {
   return '';
 }
 
+const decodeHtmlText = (v?: string) =>
+  String(v || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&nbsp;/g, ' ');
+
 export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDays?: number; focusCompany?: { id?: string; name?: string; bizNo?: string; ts: number } | null }) {
   const [companies, setCompanies] = useState<Company[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [expandedSections, setExpandedSections] = useState<Record<string, { equip?: boolean; history?: boolean; detail?: boolean }>>({});
+  const toggleSection = (companyId: string, key: 'equip' | 'history' | 'detail') => {
+    setExpandedSections((prev) => ({
+      ...prev,
+      [companyId]: { ...(prev[companyId] || {}), [key]: !prev[companyId]?.[key] }
+    }));
+  };
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
@@ -1126,133 +1142,200 @@ export function CompanyTab(props: { onOpenDay?: (date: string) => void; staleDay
             <div
               key={c.id}
               className="card"
-              onClick={() => setSelectedId(isSel ? null : c.id)}
               style={{
-                cursor: 'pointer',
-                opacity: isClosed ? 0.65 : 1,
-                borderColor: isSel ? 'var(--accent)' : '#e5e7eb'
+                opacity: isClosed ? 0.68 : 1,
+                borderColor: isSel ? 'var(--accent)' : '#e2e8f0',
+                padding: '11px 12px'
               }}
             >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 5 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', minWidth: 0 }}>
-                  <strong style={{ fontSize: 13 }}>{c.name}</strong>
-                  {hasCoord && <span title="지도 좌표 연동됨" style={{ color: '#2563eb', display: 'inline-flex' }}><MapPin size={11} /></span>}
-                  {c.van && <span style={{ ...vStyle, fontSize: 10, fontWeight: 800, padding: '1px 6px', borderRadius: 6 }}>{c.van}</span>}
-                  {c.tid_count > 0 && <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 5px', borderRadius: 6, background: '#f3f4f6', color: '#374151' }}>TID {c.tid_count}</span>}
-                  {isClosed && <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 5px', borderRadius: 6, background: '#fee2e2', color: '#dc2626' }}>폐업</span>}
-                  {c.biz_status === '휴업자' && <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 5px', borderRadius: 6, background: '#fef3c7', color: '#b45309' }}>휴업</span>}
+              {/* 상단: 상호명 + 배지 + 수정/삭제 */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', minWidth: 0, flex: 1 }}>
+                  <strong style={{ fontSize: 13.5, color: '#0f172a', lineHeight: 1.35 }}>{decodeHtmlText(c.name)}</strong>
+                  {hasCoord && <span title="지도 좌표 연동됨" style={{ color: '#2563eb', display: 'inline-flex', flexShrink: 0 }}><MapPin size={12} /></span>}
+                  {c.van && <span style={{ ...vStyle, fontSize: 10, fontWeight: 800, padding: '1px 6px', borderRadius: 5, whiteSpace: 'nowrap' }}>{c.van}</span>}
+                  {c.tid_count > 0 && <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 5px', borderRadius: 5, background: '#f1f5f9', color: '#475569', whiteSpace: 'nowrap' }}>TID {c.tid_count}</span>}
+                  {isClosed && <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 5px', borderRadius: 5, background: '#fee2e2', color: '#dc2626', whiteSpace: 'nowrap' }}>폐업</span>}
+                  {c.biz_status === '휴업자' && <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 5px', borderRadius: 5, background: '#fef3c7', color: '#b45309', whiteSpace: 'nowrap' }}>휴업</span>}
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
-                  <button className="btn-ghost" title="수정" onClick={(e) => { e.stopPropagation(); startEdit(c); }}><Pencil size={13} /></button>
-                  <button className="btn-ghost" title="삭제" onClick={(e) => { e.stopPropagation(); removeCompany(c.id); }}><Trash2 size={13} /></button>
+                  <button className="btn-ghost" title="수정" style={{ padding: 4 }} onClick={(e) => { e.stopPropagation(); startEdit(c); }}><Pencil size={13} /></button>
+                  <button className="btn-ghost" title="삭제" style={{ padding: 4 }} onClick={(e) => { e.stopPropagation(); removeCompany(c.id); }}><Trash2 size={13} /></button>
                 </div>
               </div>
 
-              <div style={{ fontSize: 11, color: '#6b7280', marginTop: 3 }}>
-                {[c.owner_name, c.biz_no, [c.biz_category, c.biz_item].filter(Boolean).join('/')].filter(Boolean).join(' · ')}
-              </div>
-              {c.address && <div style={{ fontSize: 11, color: '#4b5563', marginTop: 2 }}>{c.address}</div>}
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 6 }} onClick={(e) => e.stopPropagation()}>
-                {/* 1줄: 전화 · 문자 · 현장 */}
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                  {c.tel && (
-                    <a href={`tel:${cleanPhone(c.tel)}`} style={{ fontSize: 11, padding: '3px 8px', borderRadius: 999, background: 'var(--accent-soft)', color: 'var(--accent)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}>
-                      <Phone size={11} /> {c.tel}
-                    </a>
+              {/* 기본정보: 대표자 · 사업자번호 · 업종 · 주소 (항상 표시) */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginTop: 5, fontSize: 11.5, color: '#334155', lineHeight: 1.45 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '2px 8px', color: '#475569' }}>
+                  <span><strong style={{ color: '#64748b', fontWeight: 600 }}>대표</strong> {decodeHtmlText(c.owner_name) || '미등록'}</span>
+                  {c.biz_no && <span><strong style={{ color: '#64748b', fontWeight: 600 }}>사업자</strong> {c.biz_no}</span>}
+                  {(c.biz_category || c.biz_item) && (
+                    <span style={{ color: '#64748b' }}>{[c.biz_category, c.biz_item].filter(Boolean).join(' / ')}</span>
                   )}
-                  {c.mobile && (
-                    <a href={`tel:${cleanPhone(c.mobile)}`} style={{ fontSize: 11, padding: '3px 8px', borderRadius: 999, background: 'var(--accent-soft)', color: 'var(--accent)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}>
-                      <Phone size={11} /> {c.mobile}
-                    </a>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setSmsTarget({ name: c.name, phone: primaryPhone })}
-                    style={{ fontSize: 11, padding: '3px 8px', borderRadius: 999, background: '#ecfdf5', color: '#047857', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}
-                  >
-                    <MessageSquare size={11} /> 문자
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setReportTarget({ id: c.id, name: c.name })}
-                    style={{ fontSize: 11, padding: '3px 8px', borderRadius: 999, background: '#fef08a', color: '#713f12', border: '1px solid #facc15', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 700 }}
-                  >
-                    <ClipboardList size={11} /> 현장
-                  </button>
                 </div>
-                {/* 2줄: 네비 3개 */}
-                {(c.address || hasCoord) && (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                    <a href={`https://map.naver.com/v5/search/${encodedAddr}`} target="_blank" rel="noreferrer" style={{ fontSize: 11, padding: '3px 8px', borderRadius: 999, background: '#f0fdf4', color: '#15803d', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}>
-                      <Navigation size={10} /> 네이버
-                    </a>
-                    <a href={`https://map.kakao.com/link/search/${encodedAddr}`} target="_blank" rel="noreferrer" style={{ fontSize: 11, padding: '3px 8px', borderRadius: 999, background: '#fefce8', color: '#a16207', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}>
-                      <Navigation size={10} /> 카카오
-                    </a>
-                    <a
-                      href={hasCoord ? `tmap://route?goalname=${encodeURIComponent(c.name)}&goalx=${c.lng}&goaly=${c.lat}` : `tmap://search?name=${encodedAddr}`}
-                      style={{ fontSize: 11, padding: '3px 8px', borderRadius: 999, background: '#eef2ff', color: '#4338ca', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}
-                    >
-                      <Navigation size={10} /> 티맵
-                    </a>
+                {c.address && (
+                  <div style={{ color: '#1e293b', fontSize: 11.5 }}>
+                    📍 {decodeHtmlText(c.address)}
                   </div>
                 )}
               </div>
 
-              {c.memo && <div style={{ fontSize: 11, color: '#4b5563', marginTop: 4 }}>{c.memo}</div>}
-              {c.installed_equipments && c.installed_equipments.length > 0 && (
-                <div style={{ fontSize: 11, color: '#1e3a8a', marginTop: 4, display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                  {c.installed_equipments.map((eq, idx) => (
-                    <span key={idx} style={{ background: '#eff6ff', border: '1px solid #bfdbfe', padding: '1px 6px', borderRadius: 5, fontSize: 10, fontWeight: 600 }}>
-                      📦 {eq.name}{eq.qty && eq.qty > 1 ? ` ×${eq.qty}` : ''}
-                    </span>
-                  ))}
-                </div>
-              )}
-              <EquipmentPreviewBar
-                text={`${c.memo || ''} ${(c.installed_equipments || []).map((x) => x.name).join(' ')}`}
-                equipments={equipments}
-                onUpdated={loadEquipments}
-              />
-              <PhotoStrip photos={c.photos} />
-
-              {isSel && (
-                <div style={{ marginTop: 8, padding: 8, borderRadius: 8, background: 'var(--accent-soft)', fontSize: 11, color: '#374151', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
-                  <div><strong>VAN사:</strong> {c.van || '-'}</div>
-                  <div><strong>TID / 가맹점:</strong> {c.tid_count || 1}대 / {c.merchant_count || 1}개</div>
-                  <div><strong>구분/상태:</strong> {c.biz_type || '-'} · {c.biz_status || '-'}</div>
-                  <div><strong>과세유형:</strong> {c.tax_type || '-'}</div>
-                  {c.corp_name && <div><strong>법인명:</strong> {c.corp_name}</div>}
-                  {c.vzon_id && <div><strong>사업자ID:</strong> {c.vzon_id}</div>}
-                  {c.open_date && <div><strong>개업일:</strong> {c.open_date}</div>}
-                  {c.close_date && <div style={{ color: '#dc2626' }}><strong>폐업일:</strong> {c.close_date}</div>}
-                  {c.support_history && c.support_history.length > 0 && (
-                    <div style={{ gridColumn: '1 / -1', marginTop: 4, paddingTop: 5, borderTop: '1px solid var(--accent-border)', maxHeight: 260, overflowY: 'auto' }}>
-                      <strong style={{ display: 'block', marginBottom: 4 }}>🛠️ 지원 이력 ({c.support_history.length}건)</strong>
-                      {c.support_history.map((h, hi) => {
-                        const rawSum = (h.summary || '').trim();
-                        const ono = (h.orderNo || '').trim();
-                        const isOrderOnly = !rawSum || (ono && rawSum === ono) || /^(REQ|WFF|IST|SOR)-[0-9]+$/i.test(rawSum);
-                        return (
-                          <div key={hi} style={{ marginBottom: 6, padding: '5px 7px', borderRadius: 6, background: isOrderOnly ? '#f9fafb' : '#fff', border: '1px solid #e5e7eb', lineHeight: 1.45, color: '#374151' }}>
-                            <div style={{ fontSize: 10, marginBottom: isOrderOnly ? 0 : 2 }}>
-                              <span style={{ fontWeight: 700, color: 'var(--accent)' }}>{h.date || ''}</span>
-                              {h.type ? ` [${h.type}]` : ''}
-                              {h.charger ? ` · ${h.charger}` : ''}
-                              {h.status ? ` (${h.status})` : ''}
-                              {ono ? ` · ${ono}` : ''}
-                            </div>
-                            {!isOrderOnly && (
-                              <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 11 }}>{rawSum}</div>
-                            )}
-                          </div>
-                        );
-                      })}
+              {/* 연락처 + 빠른 액션 버튼 */}
+              {(() => {
+                const telClean = cleanPhone(c.tel || '');
+                const mobClean = cleanPhone(c.mobile || '');
+                const showMobile = Boolean(c.mobile && mobClean !== telClean);
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 7 }}>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                      {c.tel && (
+                        <a href={`tel:${telClean}`} style={{ fontSize: 11, padding: '3px 9px', borderRadius: 999, background: 'var(--accent-soft)', color: 'var(--accent)', border: '1px solid var(--accent-border)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 700, whiteSpace: 'nowrap' }}>
+                          <Phone size={11} /> {c.tel}
+                        </a>
+                      )}
+                      {showMobile && (
+                        <a href={`tel:${mobClean}`} style={{ fontSize: 11, padding: '3px 9px', borderRadius: 999, background: 'var(--accent-soft)', color: 'var(--accent)', border: '1px solid var(--accent-border)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 700, whiteSpace: 'nowrap' }}>
+                          <Phone size={11} /> {c.mobile}
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setSmsTarget({ name: c.name, phone: primaryPhone })}
+                        style={{ fontSize: 11, padding: '3px 9px', borderRadius: 999, background: '#ecfdf5', color: '#047857', border: '1px solid #a7f3d0', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 700, whiteSpace: 'nowrap' }}
+                      >
+                        <MessageSquare size={11} /> 문자
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setReportTarget({ id: c.id, name: c.name })}
+                        style={{ fontSize: 11, padding: '3px 9px', borderRadius: 999, background: '#fef9c3', color: '#854d0e', border: '1px solid #fde047', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 700, whiteSpace: 'nowrap' }}
+                      >
+                        <ClipboardList size={11} /> 현장
+                      </button>
                     </div>
-                  )}
+                    {(c.address || hasCoord) && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                        <a href={`https://map.naver.com/v5/search/${encodedAddr}`} target="_blank" rel="noreferrer" style={{ fontSize: 11, padding: '3px 9px', borderRadius: 999, background: '#f0fdf4', color: '#15803d', border: '1px solid #bbf7d0', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 700, whiteSpace: 'nowrap' }}>
+                          <Navigation size={10} /> 네이버
+                        </a>
+                        <a href={`https://map.kakao.com/link/search/${encodedAddr}`} target="_blank" rel="noreferrer" style={{ fontSize: 11, padding: '3px 9px', borderRadius: 999, background: '#fefce8', color: '#a16207', border: '1px solid #fef08a', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 700, whiteSpace: 'nowrap' }}>
+                          <Navigation size={10} /> 카카오
+                        </a>
+                        <a
+                          href={hasCoord ? `tmap://route?goalname=${encodeURIComponent(c.name)}&goalx=${c.lng}&goaly=${c.lat}` : `tmap://search?name=${encodedAddr}`}
+                          style={{ fontSize: 11, padding: '3px 9px', borderRadius: 999, background: '#eef2ff', color: '#4338ca', border: '1px solid #c7d2fe', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 700, whiteSpace: 'nowrap' }}
+                        >
+                          <Navigation size={10} /> 티맵
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {c.memo && (
+                <div style={{ fontSize: 11, color: '#475569', marginTop: 6, padding: '5px 8px', background: '#f8fafc', borderRadius: 7, border: '1px solid #e2e8f0', lineHeight: 1.45 }}>
+                  📝 {decodeHtmlText(c.memo)}
                 </div>
               )}
+
+              {/* 접기/펼치기 토글 바: 장비내역 · 지원내역 · 상세정보 (기본 접힘) */}
+              {(() => {
+                const sec = expandedSections[c.id] || {};
+                const eqCnt = (c.installed_equipments || []).length;
+                const histCnt = (c.support_history || []).length;
+                const photoCnt = (c.photos || []).length;
+                const pillStyle = (active: boolean): React.CSSProperties => ({
+                  fontSize: 11,
+                  fontWeight: 700,
+                  padding: '4px 9px',
+                  borderRadius: 7,
+                  border: `1px solid ${active ? 'var(--accent)' : '#e2e8f0'}`,
+                  background: active ? 'var(--accent-soft)' : '#f8fafc',
+                  color: active ? 'var(--accent)' : '#475569',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap'
+                });
+                return (
+                  <div style={{ marginTop: 8, paddingTop: 7, borderTop: '1px solid #f1f5f9' }}>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                      {(eqCnt > 0 || photoCnt > 0) && (
+                        <button type="button" style={pillStyle(Boolean(sec.equip))} onClick={() => toggleSection(c.id, 'equip')}>
+                          📦 장비내역 ({eqCnt}{photoCnt > 0 ? `·사진${photoCnt}` : ''}) {sec.equip ? '▴' : '▾'}
+                        </button>
+                      )}
+                      {histCnt > 0 && (
+                        <button type="button" style={pillStyle(Boolean(sec.history))} onClick={() => toggleSection(c.id, 'history')}>
+                          🛠️ 지원내역 ({histCnt}) {sec.history ? '▴' : '▾'}
+                        </button>
+                      )}
+                      <button type="button" style={pillStyle(Boolean(sec.detail))} onClick={() => toggleSection(c.id, 'detail')}>
+                        📄 상세정보 {sec.detail ? '▴' : '▾'}
+                      </button>
+                    </div>
+
+                    {sec.equip && (
+                      <div style={{ marginTop: 7, padding: 8, borderRadius: 8, background: '#f8fafc', border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        {eqCnt > 0 && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                            {(c.installed_equipments || []).map((eq, idx) => (
+                              <span key={idx} style={{ background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1e3a8a', padding: '2px 7px', borderRadius: 6, fontSize: 10.5, fontWeight: 600 }}>
+                                📦 {decodeHtmlText(eq.name)}{eq.qty && eq.qty > 1 ? ` ×${eq.qty}` : ''}{eq.contract ? ` (${eq.contract})` : ''}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <EquipmentPreviewBar
+                          text={`${c.memo || ''} ${(c.installed_equipments || []).map((x) => x.name).join(' ')}`}
+                          equipments={equipments}
+                          onUpdated={loadEquipments}
+                        />
+                        <PhotoStrip photos={c.photos} />
+                      </div>
+                    )}
+
+                    {sec.history && histCnt > 0 && (
+                      <div style={{ marginTop: 7, padding: 8, borderRadius: 8, background: '#f8fafc', border: '1px solid #e2e8f0', maxHeight: 260, overflowY: 'auto' }}>
+                        {(c.support_history || []).map((h, hi) => {
+                          const rawSum = decodeHtmlText(h.summary || '').trim();
+                          const ono = (h.orderNo || '').trim();
+                          const isOrderOnly = !rawSum || (ono && rawSum === ono) || /^(REQ|WFF|IST|SOR)-[0-9]+$/i.test(rawSum);
+                          return (
+                            <div key={hi} style={{ marginBottom: 6, padding: '6px 8px', borderRadius: 7, background: isOrderOnly ? '#f1f5f9' : '#ffffff', border: '1px solid #e2e8f0', lineHeight: 1.45, color: '#334155' }}>
+                              <div style={{ fontSize: 10.5, marginBottom: isOrderOnly ? 0 : 3 }}>
+                                <span style={{ fontWeight: 700, color: 'var(--accent)' }}>{h.date || ''}</span>
+                                {h.type ? ` [${decodeHtmlText(h.type)}]` : ''}
+                                {h.charger ? ` · ${decodeHtmlText(h.charger)}` : ''}
+                                {h.status ? ` (${decodeHtmlText(h.status)})` : ''}
+                                {ono ? ` · ${ono}` : ''}
+                              </div>
+                              {!isOrderOnly && (
+                                <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'keep-all', overflowWrap: 'anywhere', fontSize: 11 }}>{rawSum}</div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {sec.detail && (
+                      <div style={{ marginTop: 7, padding: 9, borderRadius: 8, background: 'var(--accent-soft)', border: '1px solid var(--accent-border)', fontSize: 11, color: '#334155', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '5px 8px', lineHeight: 1.45 }}>
+                        <div><strong>VAN사:</strong> {c.van || '-'}</div>
+                        <div><strong>TID / 가맹점:</strong> {c.tid_count || 1}대 / {c.merchant_count || 1}개</div>
+                        <div><strong>구분/상태:</strong> {c.biz_type || '-'} · {c.biz_status || '-'}</div>
+                        <div><strong>과세유형:</strong> {c.tax_type || '-'}</div>
+                        {c.corp_name && <div><strong>법인명:</strong> {decodeHtmlText(c.corp_name)}</div>}
+                        {c.vzon_id && <div><strong>사업자ID:</strong> {c.vzon_id}</div>}
+                        {c.open_date && <div><strong>개업일:</strong> {c.open_date}</div>}
+                        {c.close_date && <div style={{ color: '#dc2626' }}><strong>폐업일:</strong> {c.close_date}</div>}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           );
         })}

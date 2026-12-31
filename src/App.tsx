@@ -22,7 +22,7 @@ import {
 import type { Session } from '@supabase/supabase-js';
 import { supabase } from './lib/supabase';
 import { fetchAllRows } from './lib/fetchAll';
-import { APP_VERSION, applyThemePrefs, loadPrefs, savePrefs, TAB_META, TabId, UserPrefs } from './lib/theme';
+import { EXE_TARGET_VERSION, SQL_VERSION, WEB_VERSION, applyThemePrefs, loadPrefs, savePrefs, TAB_META, TabId, UserPrefs } from './lib/theme';
 import { syncGeminiKeyFromSession } from './lib/serialOcr';
 import { flushPendingQueue, getPendingQueue, initOfflineQueue, onQueueChange, PendingOp } from './lib/offlineQueue';
 import { clearTrashStack, getTrashStack, onTrashChange, removeTrashItem, restoreTrashItem, TrashItem } from './lib/trashStack';
@@ -614,7 +614,9 @@ export default function App() {
       <div className="mobile-shell">
         <header className="mobile-header">
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, whiteSpace: 'nowrap', minWidth: 0 }}>
-            SideNote <small style={{ fontSize: 10, fontWeight: 600, opacity: 0.8, whiteSpace: 'nowrap' }}>웹 {APP_VERSION}</small>
+            SideNote
+            <small style={{ fontSize: 9.5, fontWeight: 700, background: 'rgba(255,255,255,0.14)', padding: '1px 5px', borderRadius: 4, whiteSpace: 'nowrap' }}>웹 {WEB_VERSION}</small>
+            <small style={{ fontSize: 9.5, fontWeight: 700, background: 'rgba(129,140,248,0.22)', color: '#c7d2fe', padding: '1px 5px', borderRadius: 4, whiteSpace: 'nowrap' }}>SQL {SQL_VERSION}</small>
           </span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
             {session && (
@@ -733,16 +735,17 @@ export default function App() {
                 <strong style={{ fontSize: 13.5, whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                   SideNote <span style={{ color: '#9ca3af', fontWeight: 500 }}>·</span> {TAB_META[tab].label}
                 </strong>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'nowrap' }}>
-                  <small style={{ fontSize: 9.5, fontWeight: 600, color: '#6b7280', background: '#f3f4f6', padding: '1px 5px', borderRadius: 4, whiteSpace: 'nowrap' }}>웹 {APP_VERSION}</small>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                  <small style={{ fontSize: 9.5, fontWeight: 700, color: '#1d4ed8', background: '#eff6ff', border: '1px solid #dbeafe', padding: '1px 5px', borderRadius: 4, whiteSpace: 'nowrap' }}>웹 {WEB_VERSION}</small>
                   {exeVersion && (
                     <small
-                      title={exeVersion !== APP_VERSION ? `PC 앱(.exe)이 구버전(${exeVersion})입니다. 설정에서 업데이트하거나 새 설치파일을 실행해 주세요.` : `PC 앱(.exe) 최신 버전 (${exeVersion})`}
+                      title={exeVersion !== EXE_TARGET_VERSION ? `PC 앱(.exe) 버전이 다릅니다 (현재 ${exeVersion} / 권장 ${EXE_TARGET_VERSION}). 설정에서 업데이트하거나 최신 설치파일을 실행해 주세요.` : `PC 앱(.exe) 최신 버전 (${exeVersion})`}
                       style={{
                         fontSize: 9.5,
                         fontWeight: 700,
-                        color: exeVersion !== APP_VERSION ? '#b45309' : '#047857',
-                        background: exeVersion !== APP_VERSION ? '#fef3c7' : '#ecfdf5',
+                        color: exeVersion !== EXE_TARGET_VERSION ? '#b45309' : '#047857',
+                        background: exeVersion !== EXE_TARGET_VERSION ? '#fef3c7' : '#ecfdf5',
+                        border: `1px solid ${exeVersion !== EXE_TARGET_VERSION ? '#fde68a' : '#a7f3d0'}`,
                         padding: '1px 5px',
                         borderRadius: 4,
                         whiteSpace: 'nowrap'
@@ -751,6 +754,7 @@ export default function App() {
                       EXE {exeVersion}
                     </small>
                   )}
+                  <small style={{ fontSize: 9.5, fontWeight: 700, color: '#4338ca', background: '#eef2ff', border: '1px solid #e0e7ff', padding: '1px 5px', borderRadius: 4, whiteSpace: 'nowrap' }}>SQL {SQL_VERSION}</small>
                 </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
